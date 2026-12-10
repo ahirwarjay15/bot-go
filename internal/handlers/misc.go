@@ -152,7 +152,7 @@ func editAboutPost(b *gotgbot.Bot, msg *gotgbot.Message, text string, markup *go
 	if markup != nil {
 		opts.ReplyMarkup = *markup
 	}
-	if _, _, err := b.EditMessageText(text, opts); err != nil {
+	if _, _, err := editMessageText(b, text, opts); err != nil {
 		slog.Error("Could not edit existing invalid/About post text", "err", err)
 	}
 }
@@ -247,7 +247,7 @@ func HandleInvalidAbout(b *gotgbot.Bot, ctx *ext.Context, db *database.Database)
 	if q.Message == nil || services.IsBanned(q.From.Id) {
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return nil
 	}
@@ -271,7 +271,7 @@ func HandleInvalidAboutBack(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	if q.Message == nil || services.IsBanned(q.From.Id) {
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return nil
 	}
