@@ -315,7 +315,7 @@ func StoredMessageIDs(raw any) []int64 {
 		out := make([]int64, 0, len(parts))
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
-			if id, err := strconv.ParseInt(p, 10, 64); err == nil && id > 0 {
+			if id, err := strconv.ParseInt(p, 10, 64); err == nil && id >= 0 {
 				out = append(out, id)
 			}
 		}
