@@ -1165,15 +1165,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var raw bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&raw)
 		cfg := NormalizeAnimationConfig(raw)
-		order := []string{"message", "poster", "disabled"}
 		cur, _ := cfg["mode"].(string)
-		nextMode := "message"
-		for i, m := range order {
-			if m == cur {
-				nextMode = order[(i+1)%len(order)]
-				break
-			}
-		}
+		nextMode := NextAnimationMode(cur)
 		_, _ = db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "animation"},
