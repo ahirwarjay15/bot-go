@@ -131,3 +131,14 @@ func TestPythonParityDatabaseStartupPropagatesCancellation(t *testing.T) {
 		t.Fatalf("retryDatabaseConnect() error = %v, want context.Canceled", err)
 	}
 }
+
+func TestPythonParityWorkerSupervisorContainsWorkerPanic(t *testing.T) {
+	ctx := context.Background()
+	if err := runWorkerSafely(ctx, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("normal worker return should remain nil, got %v", err)
+	}
+	err := runWorkerSafely(ctx, func(context.Context) error { panic("simulated worker failure") })
+	if err == nil || !strings.Contains(err.Error(), "simulated worker failure") {
+		t.Fatalf("worker panic should become a restartable error, got %v", err)
+	}
+}
