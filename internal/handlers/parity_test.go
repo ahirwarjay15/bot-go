@@ -114,3 +114,117 @@ func TestPythonParityCustomButtonSettingsLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonParityAnimationNormalizationPreservesCanonicalFrames(t *testing.T) {
+	cfg := NormalizeAnimationConfig(bson.M{
+		"prefix": "Checking..",
+		"frames": bson.A{"🟢", "🟡", "🔴", "🔵"},
+		"frames_enabled": true,
+		"speed": 0.3,
+		"mode": "message",
+	})
+	frames, ok := cfg["frames"].([]string)
+	if !ok || strings.Join(frames, "|") != "🟢|🟡|🔴|🔵" {
+		t.Fatalf("valid four-frame configuration must survive legacy prefix cleanup, got %#v", cfg["frames"])
+	}
+	if cfg["speed"] != 0.3 || cfg["mode"] != "message" {
+		t.Fatalf("normalization changed valid speed or mode: %#v", cfg)
+	}
+	if _, exists := cfg["prefix"]; exists {
+		t.Fatal("legacy prefix must be removed")
+	}
+	if _, exists := cfg["frames_enabled"]; exists {
+		t.Fatal("legacy frames_enabled must be removed")
+	}
+}
+
+func TestPythonParityAnimationSettingsPage(t *testing.T) {
+	text, markup := BuildAnimationPage(bson.M{
+		"prefix": "Verifying", "prefix_enabled": true,
+		"frames": bson.A{"1", "2", "3", "4"}, "frames_enabled": true,
+		"enabled": true, "mode": "message", "speed": 0.3,
+	})
+	for _, want := range []string{
+		"Status: Message", "Frames: 1, 2, 3, 4", "Speed: 0.30s per frame", "Blink: Disabled ❌",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("animation page missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(strings.ToLower(text), "prefix") {
+		t.Fatalf("legacy prefix leaked into animation page: %s", text)
+	}
+	if markup == nil || len(markup.InlineKeyboard) != 3 {
+		t.Fatalf("expected exactly three animation control rows: %#v", markup)
+	}
+	labels := []string{}
+	for _, row := range markup.InlineKeyboard {
+		for _, button := range row {
+			labels = append(labels, button.Text)
+		}
+	}
+	wantLabels := []string{"ꜰʀᴀᴍᴇꜱ", "ꜱᴘᴇᴇᴅ", "ᴍᴏᴅᴇ", "ʙʟɪɴᴋ", "❮❮ ʙᴀᴄᴋ"}
+	if strings.Join(labels, "|") != strings.Join(wantLabels, "|") {
+		t.Fatalf("unexpected animation controls: %v", labels)
+	}
+
+	disabledText, disabledMarkup := BuildAnimationPage(bson.M{
+		"frames": bson.A{".", "..", "..."}, "enabled": false, "mode": "disabled", "speed": 0.1,
+	})
+	if !strings.Contains(disabledText, "Status: Disabled ❌") || !strings.Contains(disabledText, "Speed: 0.20s per frame") {
+		t.Fatalf("disabled mode or minimum speed mismatch: %s", disabledText)
+	}
+	if len(disabledMarkup.InlineKeyboard) != 3 {
+		t.Fatalf("disabled animation should retain the same three control rows")
+	}
+}
+
+func TestPythonParityForceJoinOtherLinksAndPrivateChatDetection(t *testing.T) {
+	if got := BuildForceJoinOtherLinkButtons(bson.A{
+		bson.M{"url": "https://t.me/example"},
+	}, 0); len(got) != 0 {
+		t.Fatalf("other links must be hidden without required channels, got %#v", got)
+	}
+	buttons := BuildForceJoinOtherLinkButtons(bson.A{
+		bson.M{"url": "https://t.me/example"},
+		bson.M{"button_text": "Visit Website", "url": "https://example.com"},
+	}, 3)
+	if len(buttons) != 2 || buttons[0].Text != "Join 4" || buttons[1].Text != "Visit Website" {
+		t.Fatalf("unexpected other-link labels: %#v", buttons)
+	}
+	if buttons[1].Url != "https://example.com" {
+		t.Fatalf("custom other-link URL lost: %#v", buttons[1])
+	}
+
+	cases := []struct {
+		chatType string
+		username string
+		want bool
+	}{
+		{"private", "", true},
+		{"private", "publicname", false},
+		{"supergroup", "", true},
+		{"group", "", true},
+		{"channel", "public_channel", false},
+		{"supergroup", "public_group", false},
+		{"private", "privateuser", false},
+	}
+	for _, tc := range cases {
+		if got := isPrivateChatType(tc.chatType, tc.username); got != tc.want {
+			t.Errorf("isPrivateChatType(%q, %q) = %v, want %v", tc.chatType, tc.username, got, tc.want)
+		}
+	}
+}
+
+func TestPythonParityPendingRequestExpiryRequiresCompactTimestamp(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	if !pendingRequestIsRecent(bson.M{"t": now.Add(-14*24*time.Hour - 23*time.Hour)}, now) {
+		t.Fatal("14 days 23 hours old compact request should remain recent")
+	}
+	if pendingRequestIsRecent(bson.M{"t": now.Add(-15*24*time.Hour - time.Second)}, now) {
+		t.Fatal("request older than 15 days should expire")
+	}
+	if pendingRequestIsRecent(bson.M{"requested_at": now}, now) {
+		t.Fatal("legacy requested_at field must not count as a compact timestamp")
+	}
+}
