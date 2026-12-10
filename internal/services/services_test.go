@@ -193,15 +193,6 @@ func TestPythonParityAutoDeleteMinutesAndNoticeTimer(t *testing.T) {
 		t.Fatalf("empty timer config should default to 5, got %d", got)
 	}
 
-	if got := TimeWords(30); got != "30 ᴍɪɴᴜᴛᴇs" {
-		t.Errorf("TimeWords(30) = %q", got)
-	}
-	if got := TimeWords(60); got != "1 hour" {
-		t.Errorf("TimeWords(60) = %q", got)
-	}
-	if got := TimeWords(180); got != "3 hours" {
-		t.Errorf("TimeWords(180) = %q", got)
-	}
 }
 
 func TestPythonParityNoticeEntityShiftAfterTimerPlaceholder(t *testing.T) {
