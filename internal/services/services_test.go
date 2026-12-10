@@ -221,3 +221,21 @@ func TestPythonParityNoticeEntityShiftAfterTimerPlaceholder(t *testing.T) {
 		t.Fatalf("entity was not shifted to UTF-16 offset %d: %+v", wantOffset, entities[0])
 	}
 }
+
+func TestPythonParityScheduledDeletionChunksAt100AndDeduplicates(t *testing.T) {
+	ids := make([]int64, 0, 207)
+	for i := int64(1); i <= 205; i++ {
+		ids = append(ids, i)
+	}
+	ids = append(ids, 1, 0)
+	chunks := scheduledMessageIDChunks(ids)
+	if len(chunks) != 3 || len(chunks[0]) != 100 || len(chunks[1]) != 100 || len(chunks[2]) != 5 {
+		t.Fatalf("scheduled deletion chunks should be [100, 100, 5], got %v", []int{len(chunks[0]), len(chunks[1]), len(chunks[2])})
+	}
+	if chunks[0][0] != 1 || chunks[2][4] != 205 {
+		t.Fatalf("scheduled deletion changed message order: first=%d last=%d", chunks[0][0], chunks[2][4])
+	}
+	if got := scheduledMessageIDChunks(nil); len(got) != 0 {
+		t.Fatalf("empty deletion task should not create Telegram requests, got %d chunks", len(got))
+	}
+}
