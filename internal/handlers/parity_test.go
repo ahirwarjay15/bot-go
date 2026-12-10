@@ -436,3 +436,26 @@ func TestPythonParityStartStatusAndAfterDeleteSettingsPages(t *testing.T) {
 		t.Fatalf("unexpected enabled After Delete controls: %#v", enabledMarkup.InlineKeyboard[0])
 	}
 }
+
+func TestPythonParityAnimationModeCycleAndSpeedBounds(t *testing.T) {
+	cases := map[string]string{
+		"message": "poster",
+		"poster": "disabled",
+		"disabled": "message",
+		"unknown": "message",
+		"": "message",
+	}
+	for current, want := range cases {
+		if got := NextAnimationMode(current); got != want {
+			t.Errorf("NextAnimationMode(%q) = %q, want %q", current, got, want)
+		}
+	}
+	cfg := NormalizeAnimationConfig(bson.M{"frames": bson.A{"only"}, "speed": 9})
+	if cfg["speed"] != 1.0 {
+		t.Fatalf("animation speed must clamp at 1.0, got %#v", cfg["speed"])
+	}
+	frames, _ := cfg["frames"].([]string)
+	if len(frames) != 1 || frames[0] != "only" {
+		t.Fatalf("modern 1-frame animation should remain valid, got %#v", frames)
+	}
+}
