@@ -47,3 +47,19 @@ func TestPythonParityServiceRoleDefaultAndInvalidValues(t *testing.T) {
 func unsetServiceRoleForTest() error {
 	return os.Unsetenv("SERVICE_ROLE")
 }
+
+func TestPythonParityCancelCommandReachesActiveWorkflowBeforeCatchAll(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read dispatcher source: %v", err)
+	}
+	text := string(source)
+	cancelAt := strings.Index(text, "if cmd == \"cancel\"")
+	catchAllAt := strings.Index(text, "return bothandlers.HandleInvalidPost(b, ctx, settings, db, false)")
+	if cancelAt < 0 || catchAllAt < 0 || cancelAt > catchAllAt {
+		t.Fatal("/cancel must be routed before the final invalid-post catch-all")
+	}
+	if strings.Contains(text, "if isCommand && msg.From != nil") {
+		t.Fatal("a global non-moderator command gate would swallow /cancel and other workflow commands")
+	}
+}
