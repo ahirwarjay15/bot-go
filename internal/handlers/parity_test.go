@@ -334,3 +334,19 @@ func TestPythonParityForceJoinMediaLegacyPosterAndLimit(t *testing.T) {
 		t.Fatalf("Force Join media list should retain at most the first ten entries: %#v", got)
 	}
 }
+
+func TestPythonParityForceJoinOtherURLNormalization(t *testing.T) {
+	cases := map[string]string{
+		"@samplechannel": "https://t.me/samplechannel",
+		"t.me/samplechannel": "https://t.me/samplechannel",
+		"telegram.me/joinchat/abc123": "https://telegram.me/joinchat/abc123",
+		"tg://resolve?domain=samplechannel": "https://t.me/samplechannel",
+		"tg://join?invite=abc123": "https://t.me/+abc123",
+		"example.com/path": "https://example.com/path",
+	}
+	for raw, want := range cases {
+		if got := NormalizeForceJoinOtherURL(raw); got != want {
+			t.Errorf("NormalizeForceJoinOtherURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
