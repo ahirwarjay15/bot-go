@@ -350,3 +350,31 @@ func TestPythonParityForceJoinOtherURLNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonParityAnimeRouterPassesCommandsAndOtherChatsThrough(t *testing.T) {
+	user := &gotgbot.User{Id: 42}
+	private := &gotgbot.Message{From: user, Chat: gotgbot.Chat{Type: "private"}, Text: "episode"}
+	if !shouldReceiveAnimeMessage(private, StateAnimeWaiting, 42) {
+		t.Fatal("active private anime collection should receive ordinary messages")
+	}
+	for _, tc := range []struct {
+		name string
+		msg *gotgbot.Message
+		state string
+		sessionChatID int64
+	}{
+		{"unrelated_message", private, "", 42},
+		{"command_during_collection", &gotgbot.Message{From: user, Chat: gotgbot.Chat{Type: "private"}, Text: "/cancel"}, StateAnimeCollecting, 42},
+		{"command_before_collection", &gotgbot.Message{From: user, Chat: gotgbot.Chat{Type: "private"}, Text: "/settings"}, StateAnimeWaiting, 42},
+		{"group_message", &gotgbot.Message{From: user, Chat: gotgbot.Chat{Type: "group"}, Text: "episode"}, StateAnimeCollecting, 42},
+		{"missing_session", private, StateAnimeCollecting, 0},
+		{"missing_sender", &gotgbot.Message{Chat: gotgbot.Chat{Type: "private"}, Text: "episode"}, StateAnimeCollecting, 42},
+		{"missing_message", nil, StateAnimeCollecting, 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if shouldReceiveAnimeMessage(tc.msg, tc.state, tc.sessionChatID) {
+				t.Fatal("message should be passed to the next router/handler")
+			}
+		})
+	}
+}
