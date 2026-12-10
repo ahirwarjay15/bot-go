@@ -279,3 +279,31 @@ func TestPythonParitySettingsHomeDescriptionKeepsItalicMarkup(t *testing.T) {
 		t.Fatalf("settings page normalization removed italic home description: %s", got)
 	}
 }
+
+func TestPythonParityAnimeOriginalMessageOrdering(t *testing.T) {
+	items := []animeCollectedItem{
+		{OriginalMessageID: 103, FileName: "third"},
+		{OriginalMessageID: 101, FileName: "first"},
+		{OriginalMessageID: 102, FileName: "second"},
+	}
+	ordered := orderedAnimeItems(items)
+	got := []string{ordered[0].FileName, ordered[1].FileName, ordered[2].FileName}
+	if strings.Join(got, "|") != "first|second|third" {
+		t.Fatalf("anime items were not ordered by original Telegram message ID: %v", got)
+	}
+	if items[0].FileName != "third" {
+		t.Fatal("ordering must not mutate the caller's collected slice")
+	}
+}
+
+func TestPythonParityAnimeFloodControlWait(t *testing.T) {
+	if got := animeFloodWaitDuration(2); got != 3*time.Second {
+		t.Fatalf("RetryAfter=2 should wait 3 seconds, got %s", got)
+	}
+	if got := animeFloodWaitDuration(0); got != 2*time.Second {
+		t.Fatalf("flood-control wait must have a 2-second minimum, got %s", got)
+	}
+	if got := animeFloodWaitDuration(9); got != 10*time.Second {
+		t.Fatalf("RetryAfter=9 should wait 10 seconds, got %s", got)
+	}
+}
