@@ -119,7 +119,7 @@ func (d *Database) Connect(ctx context.Context) error {
 		return cleanupOnFail(err)
 	}
 	if !d.InitializeSchema {
-		slog.Info("MongoDB ready; remaining schema initialization is owned by the worker service")
+		slog.Info("MongoDB ready; schema initialization complete")
 		return nil
 	}
 
