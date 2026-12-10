@@ -274,7 +274,7 @@ func HandleInvalidAbout(b *gotgbot.Bot, ctx *ext.Context, db *database.Database)
 		return nil
 	}
 	me, _ := services.GetBotIdentity(b)
-	rendered := RenderCommonVariables(DefaultAbout, &q.From, me)
+	rendered := renderInvalidText(DefaultAbout, &q.From, me)
 	editAboutPost(b, msg, rendered, aboutBackMarkup("invalid:about_back"))
 	return nil
 }
