@@ -176,3 +176,48 @@ func TestPythonParityShortenerRejectsUnsafeProviderTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonParityAutoDeleteMinutesAndNoticeTimer(t *testing.T) {
+	for _, minutes := range []int{2, 5, 10, 15, 30, 60, 180, 360, 720, 1440} {
+		if got := autoDeleteMinutes(bson.M{"minutes": minutes}); got != minutes {
+			t.Errorf("autoDeleteMinutes(%d) = %d", minutes, got)
+		}
+	}
+	if got := autoDeleteMinutes(nil); got != 5 {
+		t.Fatalf("missing timer should default to 5, got %d", got)
+	}
+	if got := autoDeleteMinutes(bson.M{"minutes": 7}); got != 10 {
+		t.Fatalf("invalid timer should fall back to 10, got %d", got)
+	}
+	if got := autoDeleteMinutes(bson.M{}); got != 5 {
+		t.Fatalf("empty timer config should default to 5, got %d", got)
+	}
+
+	if got := TimeWords(30); got != "30 ᴍɪɴᴜᴛᴇs" {
+		t.Errorf("TimeWords(30) = %q", got)
+	}
+	if got := TimeWords(60); got != "1 hour" {
+		t.Errorf("TimeWords(60) = %q", got)
+	}
+	if got := TimeWords(180); got != "3 hours" {
+		t.Errorf("TimeWords(180) = %q", got)
+	}
+}
+
+func TestPythonParityNoticeEntityShiftAfterTimerPlaceholder(t *testing.T) {
+	const marker = "{auto_delete_time}"
+	cfg := bson.M{
+		"notice": marker + " bold",
+		"notice_entities": bson.A{
+			bson.M{"type": "bold", "offset": utf16Units(marker) + 1, "length": 4},
+		},
+	}
+	text, entities, custom := FormatNotice(cfg, 30, DefaultNotice)
+	if !custom || text != "30 ᴍɪɴᴜᴛᴇs bold" || len(entities) != 1 {
+		t.Fatalf("unexpected formatted notice: %q entities=%+v custom=%v", text, entities, custom)
+	}
+	wantOffset := utf16Units("30 ᴍɪɴᴜᴛᴇs") + 1
+	if entities[0].Offset != wantOffset || entities[0].Length != 4 {
+		t.Fatalf("entity was not shifted to UTF-16 offset %d: %+v", wantOffset, entities[0])
+	}
+}
