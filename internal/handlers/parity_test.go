@@ -483,3 +483,12 @@ func TestPythonParityForceJoinChannelButtonFallbackAndResolvedURL(t *testing.T) 
 		t.Fatalf("special update-channel label should not be transformed, got %q", got)
 	}
 }
+
+func TestPythonParityInvalidPostMentionsFirstNameOnly(t *testing.T) {
+	user := &gotgbot.User{Id: 44, FirstName: "First", LastName: "Last"}
+	got := renderInvalidText("{mention}|{first_name}|{last_name}", user, nil)
+	want := `<a href="tg://user?id=44">First</a>|First|Last`
+	if got != want {
+		t.Fatalf("invalid-post user variables should use first-name mention, got %s", got)
+	}
+}
