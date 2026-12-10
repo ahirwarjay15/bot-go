@@ -108,6 +108,9 @@ func TestStoredMessageIDsPreservesLegacyDictOrder(t *testing.T) {
 	if len(comma) != 3 || comma[0] != 5 || comma[1] != 5 || comma[2] != 8 {
 		t.Fatalf("expected repeated selections preserved [5 5 8], got %v", comma)
 	}
+	if got := StoredMessageIDs("0,-1,2"); len(got) != 2 || got[0] != 0 || got[1] != 2 {
+		t.Fatalf("stored string IDs should preserve digit-only zero and reject negative tokens, got %v", got)
+	}
 }
 
 func TestPythonParityShortenerProviderNormalization(t *testing.T) {
