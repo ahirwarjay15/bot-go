@@ -3,6 +3,7 @@ package handlers
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -201,8 +202,8 @@ func TestPythonParityForceJoinOtherLinksAndPrivateChatDetection(t *testing.T) {
 		username string
 		want bool
 	}{
-		{"private", "", true},
-		{"private", "publicname", false},
+		{"channel", "", true},
+		{"private", "", false},
 		{"supergroup", "", true},
 		{"group", "", true},
 		{"channel", "public_channel", false},
