@@ -573,7 +573,7 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			reportChatID, _ := database.ToInt64(job["report_chat_id"])
 			reportMsgID, hasMsgID := database.ToInt64(job["report_message_id"])
 			if hasMsgID && reportMsgID > 0 {
-				_, _, _ = bot.EditMessageTextWithContext(ctx, report, &gotgbot.EditMessageTextOpts{
+				_, _, _ = editMessageTextWithContext(ctx, bot, report, &gotgbot.EditMessageTextOpts{
 					ChatId:    reportChatID,
 					MessageId: reportMsgID,
 					ParseMode: "HTML",
