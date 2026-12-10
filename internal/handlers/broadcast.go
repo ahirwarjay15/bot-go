@@ -66,7 +66,7 @@ func HandleRemoveBotPinServiceMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 	if msg == nil || msg.PinnedMessage == nil {
 		return nil
 	}
-	pinned := msg.PinnedMessage.ToMessage()
+	pinned := MaybeInaccessibleToMessage(msg.PinnedMessage)
 	if pinned == nil || pinned.From == nil {
 		return nil
 	}
@@ -173,7 +173,7 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	adminID := q.From.Id
 	var qMsg *gotgbot.Message
 	if q.Message != nil {
-		qMsg = q.Message.ToMessage()
+		qMsg = MaybeInaccessibleToMessage(q.Message)
 	}
 
 	if action == "no" || action == "back" {
@@ -192,7 +192,7 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 			if action == "back" {
 				txt = "<i>Back. Draft cancelled.</i>"
 			}
-			_, _, _ = b.EditMessageText(txt, &gotgbot.EditMessageTextOpts{
+			_, _, _ = editMessageText(b, txt, &gotgbot.EditMessageTextOpts{
 				ChatId:    qMsg.Chat.Id,
 				MessageId: qMsg.MessageId,
 				ParseMode: "HTML",
@@ -246,7 +246,7 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	)
 	_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Broadcast queued."})
 	if qMsg != nil {
-		_, _, _ = b.EditMessageText("<i>Broadcast queued.</i> You will receive the delivery report when it finishes.", &gotgbot.EditMessageTextOpts{
+		_, _, _ = editMessageText(b, "<i>Broadcast queued.</i> You will receive the delivery report when it finishes.", &gotgbot.EditMessageTextOpts{
 			ChatId:    qMsg.Chat.Id,
 			MessageId: qMsg.MessageId,
 			ParseMode: "HTML",
