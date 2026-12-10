@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
@@ -19,9 +20,20 @@ type NoPreviewBotClient struct {
 }
 
 func NewNoPreviewBotClient() *NoPreviewBotClient {
+	// Keep Telegram API traffic on HTTP/1.1. The default Go transport may
+	// negotiate HTTP/2; long-poll getUpdates requests have been resetting or
+	// hanging on that connection path in the Render runtime.
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
 	return &NoPreviewBotClient{
 		BaseBotClient: &gotgbot.BaseBotClient{
-			Client: http.Client{},
+			Client: http.Client{Transport: transport},
 		},
 	}
 }
