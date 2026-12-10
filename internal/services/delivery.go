@@ -86,24 +86,33 @@ func FinishDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey s
 	return err
 }
 
-func DeleteScheduledMessages(ctx context.Context, bot *gotgbot.Bot, userID int64, messageIDs []int64) error {
+func scheduledMessageIDChunks(messageIDs []int64) [][]int64 {
 	seen := make(map[int64]struct{}, len(messageIDs))
 	unique := make([]int64, 0, len(messageIDs))
 	for _, mid := range messageIDs {
 		if mid <= 0 {
 			continue
 		}
-		if _, ok := seen[mid]; !ok {
-			seen[mid] = struct{}{}
-			unique = append(unique, mid)
+		if _, ok := seen[mid]; ok {
+			continue
 		}
+		seen[mid] = struct{}{}
+		unique = append(unique, mid)
 	}
+	var chunks [][]int64
 	for offset := 0; offset < len(unique); offset += 100 {
 		end := offset + 100
 		if end > len(unique) {
 			end = len(unique)
 		}
-		if _, err := bot.DeleteMessagesWithContext(ctx, userID, unique[offset:end], nil); err != nil {
+		chunks = append(chunks, unique[offset:end])
+	}
+	return chunks
+}
+
+func DeleteScheduledMessages(ctx context.Context, bot *gotgbot.Bot, userID int64, messageIDs []int64) error {
+	for _, chunk := range scheduledMessageIDChunks(messageIDs) {
+		if _, err := bot.DeleteMessagesWithContext(ctx, userID, chunk, nil); err != nil {
 			if IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message to delete not found") {
 				continue
 			}
