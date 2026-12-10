@@ -421,7 +421,7 @@ func TestPythonParityStartStatusAndAfterDeleteSettingsPages(t *testing.T) {
 			disabledLabels = append(disabledLabels, button.Text)
 		}
 	}
-	if disabledLabels[0] != "ENABLE" || disabledLabels[1] != "CLEAR CALLBACK: ON ✅" {
+	if disabledLabels[0] != UnicodeButtons("ENABLE") || disabledLabels[1] != UnicodeButtons("CLEAR CALLBACK: ON ✅") {
 		t.Fatalf("unexpected disabled After Delete controls: %v", disabledLabels)
 	}
 
@@ -432,7 +432,7 @@ func TestPythonParityStartStatusAndAfterDeleteSettingsPages(t *testing.T) {
 	if !strings.Contains(enabledText, "Status: ENABLED ✅") {
 		t.Fatalf("After Delete should be enabled when both settings are on: %s", enabledText)
 	}
-	if enabledMarkup.InlineKeyboard[0][0].Text != "DISABLE" || enabledMarkup.InlineKeyboard[0][1].Text != "CLEAR CALLBACK: OFF ❌" {
+	if enabledMarkup.InlineKeyboard[0][0].Text != UnicodeButtons("DISABLE") || enabledMarkup.InlineKeyboard[0][1].Text != UnicodeButtons("CLEAR CALLBACK: OFF ❌") {
 		t.Fatalf("unexpected enabled After Delete controls: %#v", enabledMarkup.InlineKeyboard[0])
 	}
 }
