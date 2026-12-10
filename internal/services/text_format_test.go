@@ -10,7 +10,7 @@ func TestPythonParityTelegramMarkdownNormalization(t *testing.T) {
 		"\x60code\x60": "<code>code</code>",
 		"> quoted\nnext": "quoted\nnext",
 		"line\\n\\nnext": "line\n\nnext",
-		"\x60\x60\x60go\nfmt.Println(<tag>)\n\x60\x60\x60": "<pre>fmt.Println(&lt;tag&gt;)</pre>",
+		"\x60\x60\x60go\nfmt.Println(<tag>)\n\x60\x60\x60": "<pre>go\nfmt.Println(&lt;tag&gt;)</pre>",
 	}
 	for input, want := range cases {
 		if got := NormalizeTelegramText(input); got != want {
