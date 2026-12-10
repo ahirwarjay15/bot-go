@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPythonParityServiceRole(t *testing.T) {
@@ -61,5 +67,67 @@ func TestPythonParityCancelCommandReachesActiveWorkflowBeforeCatchAll(t *testing
 	}
 	if strings.Contains(text, "if isCommand && msg.From != nil") {
 		t.Fatal("a global non-moderator command gate would swallow /cancel and other workflow commands")
+	}
+}
+
+func TestPythonParityHealthReadinessStatus(t *testing.T) {
+	previous := serviceReady.Swap(false)
+	defer serviceReady.Store(previous)
+
+	handler := newHealthHandler()
+	request := httptest.NewRequest(http.MethodGet, "/health", nil)
+	starting := httptest.NewRecorder()
+	handler.ServeHTTP(starting, request)
+	if starting.Code != http.StatusServiceUnavailable {
+		t.Fatalf("starting health status = %d, want 503", starting.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(starting.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode starting health response: %v", err)
+	}
+	if body["status"] != "starting" || body["service"] != "Telegram File Bot" {
+		t.Fatalf("unexpected starting health response: %#v", body)
+	}
+
+	serviceReady.Store(true)
+	ready := httptest.NewRecorder()
+	handler.ServeHTTP(ready, request)
+	if ready.Code != http.StatusOK {
+		t.Fatalf("ready health status = %d, want 200", ready.Code)
+	}
+	if err := json.Unmarshal(ready.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode ready health response: %v", err)
+	}
+	if body["status"] != "ok" || body["service"] != "Telegram File Bot" {
+		t.Fatalf("unexpected ready health response: %#v", body)
+	}
+}
+
+func TestPythonParityDatabaseStartupUsesBoundedBackoff(t *testing.T) {
+	attempts := 0
+	err := retryDatabaseConnect(context.Background(), func(context.Context) error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("temporary database outage")
+		}
+		return nil
+	}, time.Millisecond, 2*time.Millisecond)
+	if err != nil {
+		t.Fatalf("retryDatabaseConnect() error = %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("database connect attempts = %d, want 3", attempts)
+	}
+}
+
+func TestPythonParityDatabaseStartupPropagatesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := retryDatabaseConnect(ctx, func(context.Context) error {
+		cancel()
+		return errors.New("temporary database outage")
+	}, time.Hour, time.Hour)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("retryDatabaseConnect() error = %v, want context.Canceled", err)
 	}
 }
