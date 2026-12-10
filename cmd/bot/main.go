@@ -272,6 +272,17 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		return bothandlers.HandleInvalidAboutBack(b, ctx, settings, db)
 	})), 1)
 
+	// Pin service notifications can be authored by this bot. gotgbot's Message
+	// handler ignores bot-authored messages by default, so register this narrow
+	// filter separately and explicitly allow bot messages. This must run before
+	// the general message router.
+	dispatcher.AddHandlerToGroup(
+		handlers.NewMessage(message.PinnedMessage, func(b *gotgbot.Bot, ctx *ext.Context) error {
+			return bothandlers.HandleRemoveBotPinServiceMessage(b, ctx)
+		}).SetAllowBot(true),
+		2,
+	)
+
 	// Group 2: Unified message router preserving Python router order:
 	// start -> file -> anime -> batch -> admin -> settings -> broadcast -> shortener -> misc
 	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, func(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -282,10 +293,6 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		if isAnimeChat(ctx) {
 			return nil
 		}
-		if msg.PinnedMessage != nil {
-			return bothandlers.HandleRemoveBotPinServiceMessage(b, ctx)
-		}
-
 		isCommand := strings.HasPrefix(msg.Text, "/")
 		cmd := ""
 		if isCommand {
