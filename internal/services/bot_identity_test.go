@@ -18,7 +18,7 @@ func TestGetBotIdentityReusesCachedIdentity(t *testing.T) {
 		identityMu.Unlock()
 	}()
 
-	got, err := GetBotIdentity(&gotgbot.Bot{Id: botID})
+	bot := &gotgbot.Bot{}\n\tbot.Id = botID\n\tgot, err := GetBotIdentity(bot)
 	if err != nil {
 		t.Fatalf("GetBotIdentity() error = %v", err)
 	}
