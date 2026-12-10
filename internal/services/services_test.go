@@ -109,3 +109,70 @@ func TestStoredMessageIDsPreservesLegacyDictOrder(t *testing.T) {
 		t.Fatalf("expected repeated selections preserved [5 5 8], got %v", comma)
 	}
 }
+
+func TestPythonParityShortenerProviderNormalization(t *testing.T) {
+	cases := map[string]string{
+		"shrinkme.io": "https://shrinkme.io/api",
+		"https://shrtfly.com/": "https://shrtfly.com/api",
+		"https://shortener.example/api": "https://shortener.example/api",
+		"https://gplinks.com": "https://api.gplinks.com/st",
+		"https://www.gplinks.in/": "https://api.gplinks.com/st",
+		"https://www.shrtfly.com/": "https://www.shrtfly.com/api",
+	}
+	for input, want := range cases {
+		got, err := NormalizedProviderURL(input)
+		if err != nil || got != want {
+			t.Errorf("NormalizedProviderURL(%q) = %q, err=%v; want %q", input, got, err, want)
+		}
+	}
+}
+
+func TestPythonParityShortenerResponseShapesAndErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		data any
+		raw string
+		want string
+	}{
+		{"short_url", map[string]any{"short_url": "https://short.example/abc"}, "", "https://short.example/abc"},
+		{"shortenedUrl", map[string]any{"shortenedUrl": "https://short.example/abc"}, "", "https://short.example/abc"},
+		{"shortlink", map[string]any{"shortlink": "https://short.example/abc"}, "", "https://short.example/abc"},
+		{"plain_text", "https://short.example/abc", "", "https://short.example/abc"},
+		{"nested_data", map[string]any{"data": map[string]any{"short_url": "https://short.example/a"}}, "", "https://short.example/a"},
+		{"nested_result", map[string]any{"result": map[string]any{"shortenedUrl": "https://short.example/b"}}, "", "https://short.example/b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := extractShortURL(tc.data, tc.raw)
+			if err != nil || got != tc.want {
+				t.Fatalf("extractShortURL() = %q, err=%v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	if _, err := extractShortURL(map[string]any{"status": "error", "message": "Invalid API token"}, ""); err == nil || err.Error() != "Invalid API token" {
+		t.Fatalf("provider error should be preserved, got %v", err)
+	}
+	if _, err := extractShortURL("<!DOCTYPE html><html><title>Just a moment</title></html>", ""); err == nil || !strings.Contains(err.Error(), "Cloudflare") {
+		t.Fatalf("HTML challenge should be reported, got %v", err)
+	}
+	if _, err := extractShortURL("invalid API token", ""); err == nil || !strings.Contains(err.Error(), "unrecognized response") {
+		t.Fatalf("unknown plain-text response must fail, got %v", err)
+	}
+}
+
+func TestPythonParityShortenerRejectsUnsafeProviderTargets(t *testing.T) {
+	for _, input := range []string{
+		"http://127.0.0.1/api",
+		"http://localhost:8080",
+		"http://10.0.0.2",
+		"http://192.168.1.1",
+		"http://service.internal",
+		"ftp://example.com",
+		"https://user:pass@example.com/api",
+	} {
+		if got, err := NormalizedProviderURL(input); err == nil {
+			t.Errorf("NormalizedProviderURL(%q) unexpectedly accepted %q", input, got)
+		}
+	}
+}
