@@ -378,3 +378,20 @@ func TestPythonParityAnimeRouterPassesCommandsAndOtherChatsThrough(t *testing.T)
 		})
 	}
 }
+
+func TestPythonParityFormattedInputPreservesTelegramEntitiesAndUTF16Offsets(t *testing.T) {
+	msg := &gotgbot.Message{
+		Text: "A😀B & C",
+		Entities: []gotgbot.MessageEntity{
+			{Type: "bold", Offset: 3, Length: 1},
+			{Type: "text_link", Offset: 5, Length: 1, Url: "https://example.com"},
+		},
+	}
+	got := FormattedInputText(msg, "fallback")
+	if got != "A😀<b>B</b> <a href=\"https://example.com\">&amp;</a> C" {
+		t.Fatalf("FormattedInputText() = %q", got)
+	}
+	if got := FormattedInputText(nil, "  <b>fallback</b>  "); got != "<b>fallback</b>" {
+		t.Fatalf("fallback normalization = %q", got)
+	}
+}
