@@ -67,26 +67,42 @@ func ParseOwnerIDs(raw string) ([]int64, error) {
 	return out, nil
 }
 
+func lookupEnvInsensitive(key string) (string, bool) {
+	if value, ok := os.LookupEnv(key); ok {
+		return value, true
+	}
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(name, key) {
+			return value, true
+		}
+	}
+	return "", false
+}
+
 // Load reads and validates configuration from .env and process environment.
 func Load() (*Settings, error) {
 	_ = godotenv.Load()
 
-	botToken := strings.TrimSpace(os.Getenv("BOT_TOKEN"))
+	botTokenRaw, _ := lookupEnvInsensitive("BOT_TOKEN")
+	botToken := strings.TrimSpace(botTokenRaw)
 	if botToken == "" {
 		return nil, errors.New("BOT_TOKEN is required")
 	}
-	mongoURI := strings.TrimSpace(os.Getenv("MONGODB_URI"))
+	mongoURIRaw, _ := lookupEnvInsensitive("MONGODB_URI")
+	mongoURI := strings.TrimSpace(mongoURIRaw)
 	if mongoURI == "" {
 		return nil, errors.New("MONGODB_URI is required")
 	}
-	dbName := strings.TrimSpace(os.Getenv("MONGODB_DB_NAME"))
+	dbNameRaw, _ := lookupEnvInsensitive("MONGODB_DB_NAME")
+	dbName := strings.TrimSpace(dbNameRaw)
 	if dbName == "" {
 		return nil, errors.New("MONGODB_DB_NAME is required")
 	}
 
 	var rawOwners []int64
 	for _, key := range []string{"OWNER_IDS", "OWNER_ID"} {
-		if v := os.Getenv(key); v != "" {
+		if v, ok := lookupEnvInsensitive(key); ok && v != "" {
 			parsed, err := ParseOwnerIDs(v)
 			if err != nil {
 				return nil, err
@@ -132,9 +148,9 @@ func Load() (*Settings, error) {
 	}
 
 	var sourceChannelID *int64
-	rawSource, sourceAliasPresent := os.LookupEnv("SOURCE_CHANNEL_ID")
+	rawSource, sourceAliasPresent := lookupEnvInsensitive("SOURCE_CHANNEL_ID")
 	if !sourceAliasPresent {
-		rawSource = os.Getenv("DB_CHANNEL_ID")
+		rawSource, _ = lookupEnvInsensitive("DB_CHANNEL_ID")
 	}
 	rawSource = strings.TrimSpace(rawSource)
 	if rawSource != "" {
@@ -146,7 +162,8 @@ func Load() (*Settings, error) {
 	}
 
 	var forceJoin []string
-	if rawFJ := strings.TrimSpace(os.Getenv("FORCE_JOIN_CHANNELS")); rawFJ != "" {
+	rawFJValue, _ := lookupEnvInsensitive("FORCE_JOIN_CHANNELS")
+	if rawFJ := strings.TrimSpace(rawFJValue); rawFJ != "" {
 		for _, item := range strings.Split(rawFJ, ",") {
 			if trimmed := strings.TrimSpace(item); trimmed != "" {
 				forceJoin = append(forceJoin, trimmed)
@@ -154,7 +171,8 @@ func Load() (*Settings, error) {
 		}
 	}
 
-	logLevel := strings.TrimSpace(os.Getenv("LOG_LEVEL"))
+	logLevelRaw, _ := lookupEnvInsensitive("LOG_LEVEL")
+	logLevel := strings.TrimSpace(logLevelRaw)
 	if logLevel == "" {
 		logLevel = "INFO"
 	}
