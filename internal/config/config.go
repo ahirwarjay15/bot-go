@@ -132,10 +132,11 @@ func Load() (*Settings, error) {
 	}
 
 	var sourceChannelID *int64
-	rawSource := strings.TrimSpace(os.Getenv("SOURCE_CHANNEL_ID"))
-	if rawSource == "" {
-		rawSource = strings.TrimSpace(os.Getenv("DB_CHANNEL_ID"))
+	rawSource, sourceAliasPresent := os.LookupEnv("SOURCE_CHANNEL_ID")
+	if !sourceAliasPresent {
+		rawSource = os.Getenv("DB_CHANNEL_ID")
 	}
+	rawSource = strings.TrimSpace(rawSource)
 	if rawSource != "" {
 		val, err := strconv.ParseInt(rawSource, 10, 64)
 		if err != nil {
