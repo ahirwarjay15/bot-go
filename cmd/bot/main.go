@@ -194,7 +194,7 @@ func isAnimeChat(ctx *ext.Context) bool {
 		return true
 	}
 	if ctx.CallbackQuery != nil && ctx.CallbackQuery.Message != nil {
-		if m := ctx.CallbackQuery.Message.ToMessage(); m != nil && m.Chat.Id == bothandlers.AnimeLinksChatID {
+		if ctx.CallbackQuery.Message.GetChat().Id == bothandlers.AnimeLinksChatID {
 			return true
 		}
 	}
