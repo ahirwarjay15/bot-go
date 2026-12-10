@@ -335,6 +335,16 @@ func ValidButtonText(value string) bool {
 	return n >= 1 && n <= 64
 }
 
+func NextAnimationMode(current string) string {
+	order := []string{"message", "poster", "disabled"}
+	for i, mode := range order {
+		if current == mode {
+			return order[(i+1)%len(order)]
+		}
+	}
+	return "message"
+}
+
 func ForceJoinModeForChat(username string) string {
 	if username != "" {
 		return "normal"
