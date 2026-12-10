@@ -22,6 +22,38 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+func editMessageText(bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, error) {
+	var opts *gotgbot.EditMessageTextOpts
+	switch len(args) {
+	case 1:
+		opts, _ = args[0].(*gotgbot.EditMessageTextOpts)
+	case 2:
+		text, _ := args[0].(string)
+		opts, _ = args[1].(*gotgbot.EditMessageTextOpts)
+		if opts == nil {
+			opts = &gotgbot.EditMessageTextOpts{}
+		}
+		opts.Text = text
+	default:
+		return nil, false, fmt.Errorf("invalid EditMessageText arguments: %d", len(args))
+	}
+	if opts == nil {
+		return nil, false, fmt.Errorf("missing EditMessageText options")
+	}
+	return editMessageText(bot, opts)
+}
+
+func MaybeInaccessibleToMessage(message gotgbot.MaybeInaccessibleMessage) *gotgbot.Message {
+	switch value := message.(type) {
+	case gotgbot.Message:
+		return &value
+	case gotgbot.InaccessibleMessage:
+		return MaybeInaccessibleToMessage(value)
+	default:
+		return nil
+	}
+}
+
 const (
 	StateSettingWaiting = "SettingInput:waiting"
 
@@ -479,7 +511,7 @@ func ShowInputPrompt(b *gotgbot.Bot, q *gotgbot.CallbackQuery, store *fsm.Memory
 	if q == nil || q.Message == nil {
 		return
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return
 	}
@@ -547,7 +579,7 @@ func EditSettingsPage(b *gotgbot.Bot, q *gotgbot.CallbackQuery, text string, key
 	if q == nil || q.Message == nil {
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return nil
 	}
@@ -561,7 +593,7 @@ func EditSettingsPage(b *gotgbot.Bot, q *gotgbot.CallbackQuery, text string, key
 	if keyboard != nil {
 		opts.ReplyMarkup = *keyboard
 	}
-	_, _, err := b.EditMessageText(formatted, opts)
+	_, _, err := editMessageText(b, formatted, opts)
 	if err == nil {
 		return msg
 	}
@@ -597,7 +629,7 @@ func RefreshSettingsPanel(b *gotgbot.Bot, chatID, messageID int64, text string, 
 	if keyboard != nil {
 		opts.ReplyMarkup = *keyboard
 	}
-	_, _, err := b.EditMessageText(pageText, opts)
+	_, _, err := editMessageText(b, pageText, opts)
 	if err == nil || (services.IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message is not modified")) {
 		return messageID
 	}
@@ -811,7 +843,7 @@ func RefreshButtonPanel(ctx context.Context, b *gotgbot.Bot, chatID, messageID i
 		{{"3 " + s3, fmt.Sprintf("settings:%s_button_toggle:3", prefix)}, {"4 " + s4, fmt.Sprintf("settings:%s_button_toggle:4", prefix)}},
 		{{"❮❮ BACK", back}},
 	})
-	_, _, _ = b.EditMessageText(pageText, &gotgbot.EditMessageTextOpts{
+	_, _, _ = editMessageText(b, pageText, &gotgbot.EditMessageTextOpts{
 		ChatId:             chatID,
 		MessageId:          messageID,
 		ParseMode:          "HTML",
@@ -839,7 +871,7 @@ func RefreshAutoButtonPanel(ctx context.Context, b *gotgbot.Bot, chatID, message
 		{{"1 " + s1, "settings:auto_button_toggle:1"}, {"2 " + s2, "settings:auto_button_toggle:2"}},
 		{{"❮❮ BACK", "settings:auto_message"}},
 	})
-	_, _, _ = b.EditMessageText(pageText, &gotgbot.EditMessageTextOpts{
+	_, _, _ = editMessageText(b, pageText, &gotgbot.EditMessageTextOpts{
 		ChatId:             chatID,
 		MessageId:          messageID,
 		ParseMode:          "HTML",
