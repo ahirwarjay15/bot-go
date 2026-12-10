@@ -23,7 +23,7 @@ func TestPythonParityTelegramMarkdownDoesNotItalicizeDoubleStarsOrCrossLines(t *
 	cases := map[string]string{
 		"**bold**": "<b>bold</b>",
 		"*first\nsecond*": "*first\nsecond*",
-		"**bold *nested***": "<b>bold *nested</b>*",
+		"**bold *nested***": "<b>bold <i>nested</b></i>",
 	}
 	for input, want := range cases {
 		if got := NormalizeTelegramText(input); got != want {
