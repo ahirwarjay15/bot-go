@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/ahirwarjay15/bot-go/internal/database"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -80,5 +81,21 @@ func TestEnsureDefaultQuoteFormat(t *testing.T) {
 func TestBotFullNameFallback(t *testing.T) {
 	if got := botFullName(nil); got != "Bot" {
 		t.Fatalf("expected Bot fallback, got %q", got)
+	}
+}
+
+func TestMaybeInaccessibleToMessageAcceptsPointer(t *testing.T) {
+	want := &gotgbot.Message{MessageId: 42}
+	got := MaybeInaccessibleToMessage(want)
+	if got != want {
+		t.Fatalf("expected pointer message to be returned unchanged, got %#v", got)
+	}
+}
+
+func TestMaybeInaccessibleToMessageAcceptsValue(t *testing.T) {
+	want := gotgbot.Message{MessageId: 43}
+	got := MaybeInaccessibleToMessage(want)
+	if got == nil || got.MessageId != want.MessageId {
+		t.Fatalf("expected value message to be converted, got %#v", got)
 	}
 }
