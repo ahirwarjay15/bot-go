@@ -1,0 +1,141 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+const (
+	LeaseID      = "telegram-get-updates"
+	LeaseSeconds = 90
+	RenewSeconds = 20
+)
+
+func claimPollingLease(ctx context.Context, db *mongo.Database, owner string) (bool, error) {
+	now := time.Now().UTC()
+	locks := db.Collection("service_locks")
+
+	var current struct {
+		Owner string `bson:"owner"`
+	}
+	err := locks.FindOneAndUpdate(
+		ctx,
+		bson.M{"_id": LeaseID, "lease_until": bson.M{"$lte": now}},
+		bson.M{"$set": bson.M{"owner": owner, "lease_until": now.Add(LeaseSeconds * time.Second)}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&current)
+	if err == nil && current.Owner == owner {
+		return true, nil
+	}
+	if err != nil && err != mongo.ErrNoDocuments {
+		return false, err
+	}
+
+	_, err = locks.InsertOne(ctx, bson.M{
+		"_id":         LeaseID,
+		"owner":       owner,
+		"lease_until": now.Add(LeaseSeconds * time.Second),
+	})
+	if err == nil {
+		return true, nil
+	}
+	if mongo.IsDuplicateKeyError(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) error {
+	ticker := time.NewTicker(RenewSeconds * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			now := time.Now().UTC()
+			res, err := db.Collection("service_locks").UpdateOne(
+				ctx,
+				bson.M{"_id": LeaseID, "owner": owner, "lease_until": bson.M{"$gt": now}},
+				bson.M{"$set": bson.M{"lease_until": now.Add(LeaseSeconds * time.Second)}},
+			)
+			if err != nil {
+				return err
+			}
+			if res.ModifiedCount != 1 {
+				return errors.New("Telegram polling lease lost; stopping this poller")
+			}
+		}
+	}
+}
+
+// RunPollingWithLease acquires sole MongoDB polling ownership and runs gotgbot Updater safely.
+func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string) error {
+	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
+	for {
+		ok, err := claimPollingLease(ctx, db, owner)
+		if err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+		}
+	}
+
+	defer func() {
+		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = db.Collection("service_locks").UpdateOne(
+			relCtx,
+			bson.M{"_id": LeaseID, "owner": owner},
+			bson.M{"$set": bson.M{"lease_until": time.Now().UTC()}},
+		)
+	}()
+
+	if _, err := bot.DeleteWebhookWithContext(ctx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {
+		return err
+	}
+
+	if err := updater.StartPolling(bot, &ext.PollingOpts{
+		DropPendingUpdates: false,
+		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
+			Timeout:        25,
+			AllowedUpdates: allowedUpdates,
+		},
+	}); err != nil {
+		return err
+	}
+	defer func() { _ = updater.Stop() }()
+
+	renewCtx, cancelRenew := context.WithCancel(ctx)
+	defer cancelRenew()
+
+	renewErrCh := make(chan error, 1)
+	go func() {
+		renewErrCh <- renewPollingLease(renewCtx, db, owner)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-renewErrCh:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return errors.New("Telegram polling lease renewal stopped unexpectedly")
+	}
+}
