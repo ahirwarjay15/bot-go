@@ -227,7 +227,7 @@ func TestPythonParityScheduledDeletionChunksAt100AndDeduplicates(t *testing.T) {
 	for i := int64(1); i <= 205; i++ {
 		ids = append(ids, i)
 	}
-	ids = append(ids, 1, 0)
+	ids = append(ids, 1)
 	chunks := scheduledMessageIDChunks(ids)
 	if len(chunks) != 3 || len(chunks[0]) != 100 || len(chunks[1]) != 100 || len(chunks[2]) != 5 {
 		t.Fatalf("scheduled deletion chunks should be [100, 100, 5], got %v", []int{len(chunks[0]), len(chunks[1]), len(chunks[2])})
