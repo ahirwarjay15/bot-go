@@ -142,3 +142,21 @@ func TestPythonParityWorkerSupervisorContainsWorkerPanic(t *testing.T) {
 		t.Fatalf("worker panic should become a restartable error, got %v", err)
 	}
 }
+
+func TestPythonParityInvalidPostRunsAfterActiveMessageHandlers(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read dispatcher source: %v", err)
+	}
+	text := string(source)
+	fileAt := strings.Index(text, "bothandlers.HandleFileMessageInput")
+	animeAt := strings.Index(text, "bothandlers.HandleAnimeMessageInput")
+	batchAt := strings.Index(text, "bothandlers.HandleBatchInput")
+	invalidAt := strings.LastIndex(text, "bothandlers.HandleInvalidPost")
+	if fileAt < 0 || animeAt < 0 || batchAt < 0 || invalidAt < 0 {
+		t.Fatal("dispatcher is missing a file, anime, batch, or invalid-post handler")
+	}
+	if !(fileAt < animeAt && animeAt < batchAt && batchAt < invalidAt) {
+		t.Fatalf("message handler order must be file -> anime -> batch -> invalid-post: %d, %d, %d, %d", fileAt, animeAt, batchAt, invalidAt)
+	}
+}
