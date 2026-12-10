@@ -859,6 +859,7 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 					}
 					if hasNotice && noticeID > 0 {
 						opts := &gotgbot.EditMessageTextOpts{
+							Text:               text,
 							ChatId:             userID,
 							MessageId:          noticeID,
 							ParseMode:          "HTML",
@@ -867,7 +868,7 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 						if markup != nil {
 							opts.ReplyMarkup = *markup
 						}
-						if _, _, err := bot.EditMessageTextWithContext(ctx, text, opts); err != nil {
+						if _, _, err := bot.EditMessageTextWithContext(ctx, opts); err != nil {
 							slog.Error("After-delete replacement failed; expiry task will retry", "err", err)
 							return err
 						}
