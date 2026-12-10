@@ -288,7 +288,7 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 			}
 			if len(encoded)+512 > maxBytes {
 				cur.Close(bg)
-				_, _ = b.SendMessage(msg.Chat.Id, "Ek single document 25 MB se bada hai, isliye use 25 MB limit ke andar valid JSON TXT part mein export nahi kiya ja sakta. Export send nahi hua.", nil)
+				_, _ = b.SendMessage(msg.Chat.Id, "A single document exceeds 25 MB and cannot be exported as a valid JSON TXT part within the 25 MB limit. The export was not sent.", nil)
 				return nil
 			}
 
