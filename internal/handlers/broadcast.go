@@ -23,6 +23,34 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+func eligibleBroadcastRecipientFilter(jobID any, currentTime time.Time) bson.M {
+	return bson.M{
+		"job_id": jobID,
+		"status": "pending",
+		"$or": bson.A{
+			bson.M{"retry_at": bson.M{"$exists": false}},
+			bson.M{"retry_at": bson.M{"$lte": currentTime}},
+		},
+	}
+}
+
+func broadcastRetryWaitDuration(retryAt any, currentTime time.Time) time.Duration {
+	var deadline time.Time
+	switch value := retryAt.(type) {
+	case bson.DateTime:
+		deadline = value.Time()
+	case time.Time:
+		deadline = value
+	default:
+		return 100 * time.Millisecond
+	}
+	wait := deadline.Sub(currentTime)
+	if wait < 100*time.Millisecond {
+		return 100 * time.Millisecond
+	}
+	return wait
+}
+
 func broadcastToken(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
@@ -485,14 +513,7 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			var rec bson.M
 			err := db.Collection("broadcast_recipients").FindOneAndUpdate(
 				ctx,
-				bson.M{
-					"job_id": jobID,
-					"status": "pending",
-					"$or": bson.A{
-						bson.M{"retry_at": bson.M{"$exists": false}},
-						bson.M{"retry_at": bson.M{"$lte": claimTime}},
-					},
-				},
+				eligibleBroadcastRecipientFilter(jobID, claimTime),
 				bson.M{
 					"$set":   bson.M{"status": "sending", "attempted_at": claimTime},
 					"$unset": bson.M{"retry_at": ""},
@@ -513,16 +534,7 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 				bson.M{"job_id": jobID, "status": "pending", "retry_at": bson.M{"$gt": retryNow}},
 				options.FindOne().SetSort(bson.D{{Key: "retry_at", Value: 1}}).SetProjection(bson.M{"retry_at": 1}),
 			).Decode(&deferred) == nil {
-				var waitDur time.Duration = 100 * time.Millisecond
-				if dt, ok := deferred["retry_at"].(bson.DateTime); ok {
-					if d := time.Until(dt.Time().UTC()); d > waitDur {
-						waitDur = d
-					}
-				} else if t, ok := deferred["retry_at"].(time.Time); ok {
-					if d := time.Until(t.UTC()); d > waitDur {
-						waitDur = d
-					}
-				}
+				waitDur := broadcastRetryWaitDuration(deferred["retry_at"], retryNow)
 				timer := time.NewTimer(waitDur)
 				select {
 				case <-ctx.Done():
