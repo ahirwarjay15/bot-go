@@ -95,23 +95,23 @@ func HandleRemoveBotPinServiceMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	me, err := services.GetBotIdentity(b)
-	if err != nil || me == nil {
+	// Do not make an extra getMe request here. A temporary getMe failure must
+	// never leave the pin notification behind. Telegram marks bot-authored
+	// messages with User.IsBot, including messages copied by this bot.
+	botGenerated := msg.From != nil && msg.From.IsBot
+	if pinned := MaybeInaccessibleToMessage(msg.PinnedMessage); pinned != nil &&
+		pinned.From != nil && pinned.From.IsBot {
+		botGenerated = true
+	}
+	if !botGenerated {
 		return nil
 	}
 
-	// Telegram creates a separate service message after a bot pins a message.
-	// Depending on the update shape, the bot identity can be present on the
-	// service message itself or on the pinned message it references.
-	botGenerated := msg.From != nil && msg.From.Id == me.Id
-	if pinned := MaybeInaccessibleToMessage(msg.PinnedMessage); pinned != nil &&
-		pinned.From != nil && pinned.From.Id == me.Id {
-		botGenerated = true
-	}
-	if botGenerated {
-		if _, deleteErr := b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil); deleteErr != nil {
-			slog.Debug("Could not remove bot pin service message", "chat_id", msg.Chat.Id, "message_id", msg.MessageId, "err", deleteErr)
-		}
+	// Delete only the service notification; keep the actual pinned broadcast
+	// message intact. This runs on the pinned_message service update, alongside
+	// normal message handling, and does not block broadcast delivery.
+	if _, deleteErr := b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil); deleteErr != nil {
+		slog.Debug("Could not remove bot pin service message", "chat_id", msg.Chat.Id, "message_id", msg.MessageId, "err", deleteErr)
 	}
 	return nil
 }
