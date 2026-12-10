@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+bin/
+bot
+*.exe
+*.out
+coverage.txt
+.DS_Store
+.idea/
+.vscode/
