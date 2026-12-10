@@ -42,3 +42,20 @@ func TestLoadMergesNumberedOwners(t *testing.T) {
 		t.Fatalf("unexpected force join channels: %v", s.ForceJoinChannels)
 	}
 }
+
+func TestSourceChannelAliasUsesPythonAliasPrecedence(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "123:abc")
+	t.Setenv("MONGODB_URI", "mongodb://localhost:27017")
+	t.Setenv("MONGODB_DB_NAME", "test_db")
+	t.Setenv("OWNER_ID", "100")
+	t.Setenv("SOURCE_CHANNEL_ID", "")
+	t.Setenv("DB_CHANNEL_ID", "-1001234567890")
+
+	got, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if got.SourceChannelID != nil {
+		t.Fatalf("explicit blank SOURCE_CHANNEL_ID must take precedence over DB_CHANNEL_ID, got %v", *got.SourceChannelID)
+	}
+}
