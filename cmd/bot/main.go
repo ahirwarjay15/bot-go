@@ -130,9 +130,18 @@ func connectDatabaseWithRetry(ctx context.Context, db *database.Database, initia
 	return retryDatabaseConnect(ctx, db.Connect, initialDelay, maxDelay)
 }
 
+func runWorkerSafely(ctx context.Context, worker func(context.Context) error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("background worker panic: %v", recovered)
+		}
+	}()
+	return worker(ctx)
+}
+
 func superviseWorker(ctx context.Context, name string, restartDelay time.Duration, worker func(context.Context) error) {
 	for {
-		err := worker(ctx)
+		err := runWorkerSafely(ctx, worker)
 		if ctx.Err() != nil {
 			return
 		}
