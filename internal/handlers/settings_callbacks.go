@@ -76,7 +76,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	var qMsg *gotgbot.Message
 	chatID := q.From.Id
 	if q.Message != nil {
-		qMsg = q.Message.ToMessage()
+		qMsg = MaybeInaccessibleToMessage(q.Message)
 		if qMsg != nil {
 			chatID = qMsg.Chat.Id
 		}
