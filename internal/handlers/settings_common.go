@@ -22,6 +22,27 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+func editMessageTextWithContext(ctx context.Context, bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, error) {
+	var opts *gotgbot.EditMessageTextOpts
+	switch len(args) {
+	case 1:
+		opts, _ = args[0].(*gotgbot.EditMessageTextOpts)
+	case 2:
+		text, _ := args[0].(string)
+		opts, _ = args[1].(*gotgbot.EditMessageTextOpts)
+		if opts == nil {
+			opts = &gotgbot.EditMessageTextOpts{}
+		}
+		opts.Text = text
+	default:
+		return nil, false, fmt.Errorf("invalid EditMessageTextWithContext arguments: %d", len(args))
+	}
+	if opts == nil {
+		return nil, false, fmt.Errorf("missing EditMessageTextWithContext options")
+	}
+	return editMessageTextWithContext(ctx, bot, opts)
+}
+
 func editMessageText(bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, error) {
 	var opts *gotgbot.EditMessageTextOpts
 	switch len(args) {
