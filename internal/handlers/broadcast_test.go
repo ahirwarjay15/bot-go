@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -41,5 +42,36 @@ func TestPythonParityBroadcastRetryWaitUsesUTCAndMinimumDelay(t *testing.T) {
 	}
 	if got := broadcastRetryWaitDuration(nil, now); got != 100*time.Millisecond {
 		t.Fatalf("unknown retry deadline should use 100ms floor, got %s", got)
+	}
+}
+
+func TestPythonParityBroadcastReportSeparatesBlockedAndOtherErrors(t *testing.T) {
+	report := FormatBroadcastReport(map[string]int64{
+		"sent": 5, "failed": 4, "blocked": 1, "unknown": 2, "skipped_banned": 3,
+	})
+	for _, want := range []string{
+		"Recipients processed: 15",
+		"Failed: 4",
+		"Blocked/unreachable in this broadcast: 1",
+		"Delivery unknown: 2",
+		"Skipped (banned during broadcast): 3",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("broadcast report missing %q: %s", want, report)
+		}
+	}
+	if strings.Contains(report, "Recipients processed: 14") {
+		t.Fatal("delivery failures must not be counted as blocked")
+	}
+}
+
+func TestPythonParityBroadcastConfirmationHasOnlyConfirmAndCancel(t *testing.T) {
+	markup := BroadcastConfirmationKeyboard("draft-123")
+	if markup == nil || len(markup.InlineKeyboard) != 1 || len(markup.InlineKeyboard[0]) != 2 {
+		t.Fatalf("broadcast confirmation must have one row with two buttons: %#v", markup)
+	}
+	row := markup.InlineKeyboard[0]
+	if row[0].CallbackData != "broadcast:yes:draft-123" || row[1].CallbackData != "broadcast:no:draft-123" {
+		t.Fatalf("unexpected broadcast confirmation callbacks: %#v", row)
 	}
 }
