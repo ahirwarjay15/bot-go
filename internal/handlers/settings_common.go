@@ -69,7 +69,7 @@ func MaybeInaccessibleToMessage(message gotgbot.MaybeInaccessibleMessage) *gotgb
 	case gotgbot.Message:
 		return &value
 	case gotgbot.InaccessibleMessage:
-		return MaybeInaccessibleToMessage(value)
+		return value.ToMessage()
 	default:
 		return nil
 	}
