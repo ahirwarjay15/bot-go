@@ -115,6 +115,14 @@ func animeSendMessage(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.S
 	return msg, err
 }
 
+func animeFloodWaitDuration(retrySeconds int64) time.Duration {
+	wait := time.Duration(retrySeconds+1) * time.Second
+	if wait < 2*time.Second {
+		return 2 * time.Second
+	}
+	return wait
+}
+
 func animeRetryStep[T any](label string, op func() (T, error)) (T, error) {
 	attempt := 0
 	for {
@@ -123,10 +131,7 @@ func animeRetryStep[T any](label string, op func() (T, error)) (T, error) {
 			return res, nil
 		}
 		if retrySec, isRetry := services.RetryAfterSeconds(err); isRetry {
-			wait := time.Duration(retrySec+1) * time.Second
-			if wait < 2*time.Second {
-				wait = 2 * time.Second
-			}
+			wait := animeFloodWaitDuration(retrySec)
 			slog.Warn("Anime step hit Telegram flood control; retrying", "label", label, "wait", wait)
 			time.Sleep(wait)
 			continue
