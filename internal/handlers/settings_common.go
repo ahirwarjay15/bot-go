@@ -66,6 +66,11 @@ func editMessageText(bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, err
 
 func MaybeInaccessibleToMessage(message gotgbot.MaybeInaccessibleMessage) *gotgbot.Message {
 	switch value := message.(type) {
+	case *gotgbot.Message:
+		// The Bot API decoder can provide the full message as a pointer.
+		// Accept it directly so service updates (including pinned-message
+		// notifications) are not silently skipped.
+		return value
 	case gotgbot.Message:
 		return &value
 	case gotgbot.InaccessibleMessage:
