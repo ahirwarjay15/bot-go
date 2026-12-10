@@ -307,3 +307,12 @@ func TestPythonParityAnimeFloodControlWait(t *testing.T) {
 		t.Fatalf("RetryAfter=9 should wait 10 seconds, got %s", got)
 	}
 }
+
+func TestPythonParityCollectionAndBatchLimits(t *testing.T) {
+	if MaxCollectionFiles != 50 {
+		t.Fatalf("file collection limit = %d, want 50", MaxCollectionFiles)
+	}
+	if MaxBatchMessages != 1000 {
+		t.Fatalf("batch range limit = %d, want 1000", MaxBatchMessages)
+	}
+}
