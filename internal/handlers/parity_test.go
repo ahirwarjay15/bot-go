@@ -84,6 +84,12 @@ func TestPythonParityCommonVariablesEscapeAndLink(t *testing.T) {
 			t.Fatalf("rendered common variables missing %q: %s", want, got)
 		}
 	}
+
+	fullNameUser := &gotgbot.User{Id: 43, FirstName: "First", LastName: "Last"}
+	fullName := RenderCommonVariables("{mention}|{first_name}|{last_name}", fullNameUser, bot)
+	if fullName != `<a href="tg://user?id=43">First Last</a>|First|Last` {
+		t.Fatalf("user mention should use Aiogram full_name while name variables remain separate: %s", fullName)
+	}
 }
 
 func TestPythonParityShortenerTargetValidation(t *testing.T) {
