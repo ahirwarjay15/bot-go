@@ -58,13 +58,8 @@ func getServiceRole() (string, error) {
 	}
 }
 
-func startHealthServer() *http.Server {
-	port := strings.TrimSpace(os.Getenv("PORT"))
-	if port == "" {
-		port = "10000"
-	}
-	mux := http.NewServeMux()
-	healthHandler := func(w http.ResponseWriter, _ *http.Request) {
+func newHealthHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if !serviceReady.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -80,6 +75,15 @@ func startHealthServer() *http.Server {
 			"service": "Telegram File Bot",
 		})
 	}
+}
+
+func startHealthServer() *http.Server {
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		port = "10000"
+	}
+	mux := http.NewServeMux()
+	healthHandler := newHealthHandler()
 	mux.HandleFunc("/", healthHandler)
 	mux.HandleFunc("/health", healthHandler)
 
@@ -97,10 +101,10 @@ func startHealthServer() *http.Server {
 	return srv
 }
 
-func connectDatabaseWithRetry(ctx context.Context, db *database.Database, initialDelay, maxDelay time.Duration) error {
+func retryDatabaseConnect(ctx context.Context, connect func(context.Context) error, initialDelay, maxDelay time.Duration) error {
 	delay := initialDelay
 	for {
-		if err := db.Connect(ctx); err == nil {
+		if err := connect(ctx); err == nil {
 			return nil
 		} else {
 			if ctx.Err() != nil {
@@ -120,6 +124,10 @@ func connectDatabaseWithRetry(ctx context.Context, db *database.Database, initia
 			delay = maxDelay
 		}
 	}
+}
+
+func connectDatabaseWithRetry(ctx context.Context, db *database.Database, initialDelay, maxDelay time.Duration) error {
+	return retryDatabaseConnect(ctx, db.Connect, initialDelay, maxDelay)
 }
 
 func superviseWorker(ctx context.Context, name string, restartDelay time.Duration, worker func(context.Context) error) {
