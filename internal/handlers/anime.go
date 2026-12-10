@@ -287,7 +287,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 	userID := q.From.Id
 	var qMsg *gotgbot.Message
 	if q.Message != nil {
-		qMsg = q.Message.ToMessage()
+		qMsg = MaybeInaccessibleToMessage(q.Message)
 	}
 
 	switch q.Data {
@@ -385,7 +385,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 
 	progressID, _ := database.ToInt64(data["panel_message_id"])
 	if progressID > 0 {
-		_, _, _ = b.EditMessageText(fmt.Sprintf("<i>Generating links... %d/%d</i>", index, len(collected)), &gotgbot.EditMessageTextOpts{
+		_, _, _ = editMessageText(b, fmt.Sprintf("<i>Generating links... %d/%d</i>", index, len(collected)), &gotgbot.EditMessageTextOpts{
 			ChatId:    dmChatID,
 			MessageId: progressID,
 			ParseMode: "HTML",
@@ -482,7 +482,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 		index++
 		store.UpdateData(userID, userID, map[string]any{"generation_index": index})
 		if progressID > 0 && (index%10 == 0 || index == len(collected)) {
-			_, _, _ = b.EditMessageText(fmt.Sprintf("<i>Generating links... %d/%d</i>", index, len(collected)), &gotgbot.EditMessageTextOpts{
+			_, _, _ = editMessageText(b, fmt.Sprintf("<i>Generating links... %d/%d</i>", index, len(collected)), &gotgbot.EditMessageTextOpts{
 				ChatId:    dmChatID,
 				MessageId: progressID,
 				ParseMode: "HTML",
@@ -492,7 +492,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 
 	store.Clear(userID, userID)
 	if progressID > 0 {
-		_, _, _ = b.EditMessageText(fmt.Sprintf("Anime links completed: %d/%d.", len(collected), len(collected)), &gotgbot.EditMessageTextOpts{
+		_, _, _ = editMessageText(b, fmt.Sprintf("Anime links completed: %d/%d.", len(collected), len(collected)), &gotgbot.EditMessageTextOpts{
 			ChatId:    dmChatID,
 			MessageId: progressID,
 		})
