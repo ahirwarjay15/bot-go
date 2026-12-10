@@ -95,17 +95,46 @@ func HandleRemoveBotPinServiceMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	// Match Python's pinned.from_user.id check. gotgbot already knows the
-	// authenticated bot ID from its token; do not make a getMe request here,
-	// because an identity lookup failure must not leave every pin notice behind.
 	pinned := MaybeInaccessibleToMessage(msg.PinnedMessage)
-	if pinned == nil || pinned.From == nil || b.Id == 0 || pinned.From.Id != b.Id {
+	if pinned == nil {
+		slog.Warn("Pin service message has no accessible pinned message",
+			"chat_id", msg.Chat.Id, "service_message_id", msg.MessageId)
+		return nil
+	}
+	if pinned.From == nil {
+		slog.Warn("Pinned message has no sender; cannot verify bot ownership",
+			"chat_id", msg.Chat.Id, "service_message_id", msg.MessageId,
+			"pinned_message_id", pinned.MessageId, "sender_chat", pinned.SenderChat)
+		return nil
+	}
+
+	// Resolve the same bot identity used by the Python implementation (getMe),
+	// and retain the token-derived ID as a fallback if Telegram is temporarily unavailable.
+	botID := b.Id
+	botUser, identityErr := services.GetBotIdentity(b)
+	if identityErr == nil && botUser != nil && botUser.Id != 0 {
+		botID = botUser.Id
+	} else if identityErr != nil {
+		slog.Warn("Could not resolve bot identity while handling pin notice",
+			"chat_id", msg.Chat.Id, "service_message_id", msg.MessageId,
+			"bot_id", b.Id, "err", identityErr)
+	}
+	if botID == 0 || pinned.From.Id != botID {
+		slog.Info("Keeping pin service message because pinned sender is not this bot",
+			"chat_id", msg.Chat.Id, "service_message_id", msg.MessageId,
+			"pinned_message_id", pinned.MessageId, "pinned_sender_id", pinned.From.Id,
+			"bot_id", botID)
 		return nil
 	}
 
 	// Delete the Telegram service notification, not the actual pinned message.
 	if _, deleteErr := b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil); deleteErr != nil {
-		slog.Debug("Could not remove bot pin service message", "chat_id", msg.Chat.Id, "message_id", msg.MessageId, "err", deleteErr)
+		slog.Warn("Could not remove bot pin service message",
+			"chat_id", msg.Chat.Id, "message_id", msg.MessageId, "err", deleteErr)
+	} else {
+		slog.Info("Removed bot pin service message",
+			"chat_id", msg.Chat.Id, "service_message_id", msg.MessageId,
+			"pinned_message_id", pinned.MessageId)
 	}
 	return nil
 }
