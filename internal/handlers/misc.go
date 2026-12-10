@@ -26,7 +26,15 @@ func userMentionHTML(user *gotgbot.User) string {
 	return fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, user.Id, html.EscapeString(name))
 }
 
-func RenderCommonVariables(raw string, user *gotgbot.User, bot *gotgbot.User) string {
+func invalidUserMentionHTML(user *gotgbot.User) string {
+	name := user.FirstName
+	if name == "" {
+		name = "there"
+	}
+	return fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, user.Id, html.EscapeString(name))
+}
+
+func renderCommonVariables(raw string, user *gotgbot.User, bot *gotgbot.User, mention string) string {
 	text := raw
 	var username, botName string
 	if bot != nil {
@@ -45,11 +53,8 @@ func RenderCommonVariables(raw string, user *gotgbot.User, bot *gotgbot.User) st
 	if username != "" {
 		botMention = fmt.Sprintf(`<a href="https://t.me/%s">%s</a>`, html.EscapeString(username), botNameEsc)
 	}
-	mention := ""
-	firstEsc := ""
-	lastEsc := ""
+	firstEsc, lastEsc := "", ""
 	if user != nil {
-		mention = userMentionHTML(user)
 		firstEsc = html.EscapeString(user.FirstName)
 		lastEsc = html.EscapeString(user.LastName)
 	}
@@ -72,11 +77,23 @@ func RenderCommonVariables(raw string, user *gotgbot.User, bot *gotgbot.User) st
 	return text
 }
 
+func RenderCommonVariables(raw string, user *gotgbot.User, bot *gotgbot.User) string {
+	mention := ""
+	if user != nil {
+		mention = userMentionHTML(user)
+	}
+	return renderCommonVariables(raw, user, bot, mention)
+}
+
 func renderInvalidText(raw string, user *gotgbot.User, bot *gotgbot.User) string {
 	if raw == "" {
 		raw = DefaultInvalid
 	}
-	return RenderCommonVariables(raw, user, bot)
+	mention := ""
+	if user != nil {
+		mention = invalidUserMentionHTML(user)
+	}
+	return renderCommonVariables(raw, user, bot, mention)
 }
 
 func aboutBackMarkup(callbackData string) *gotgbot.InlineKeyboardMarkup {
