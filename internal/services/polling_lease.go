@@ -20,6 +20,14 @@ const (
 	RenewSeconds = 20
 )
 
+func pollingLeaseClaimFilter(now time.Time) bson.M {
+	return bson.M{"_id": LeaseID, "lease_until": bson.M{"$lte": now}}
+}
+
+func pollingLeaseRenewFilter(owner string, now time.Time) bson.M {
+	return bson.M{"_id": LeaseID, "owner": owner, "lease_until": bson.M{"$gt": now}}
+}
+
 func claimPollingLease(ctx context.Context, db *mongo.Database, owner string) (bool, error) {
 	now := time.Now().UTC()
 	locks := db.Collection("service_locks")
@@ -29,7 +37,7 @@ func claimPollingLease(ctx context.Context, db *mongo.Database, owner string) (b
 	}
 	err := locks.FindOneAndUpdate(
 		ctx,
-		bson.M{"_id": LeaseID, "lease_until": bson.M{"$lte": now}},
+		pollingLeaseClaimFilter(now),
 		bson.M{"$set": bson.M{"owner": owner, "lease_until": now.Add(LeaseSeconds * time.Second)}},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
 	).Decode(&current)
@@ -65,7 +73,7 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 			now := time.Now().UTC()
 			res, err := db.Collection("service_locks").UpdateOne(
 				ctx,
-				bson.M{"_id": LeaseID, "owner": owner, "lease_until": bson.M{"$gt": now}},
+				pollingLeaseRenewFilter(owner, now),
 				bson.M{"$set": bson.M{"lease_until": now.Add(LeaseSeconds * time.Second)}},
 			)
 			if err != nil {
