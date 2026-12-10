@@ -40,7 +40,7 @@ func editMessageTextWithContext(ctx context.Context, bot *gotgbot.Bot, args ...a
 	if opts == nil {
 		return nil, false, fmt.Errorf("missing EditMessageTextWithContext options")
 	}
-	return editMessageTextWithContext(ctx, bot, opts)
+	return bot.EditMessageTextWithContext(ctx, opts)
 }
 
 func editMessageText(bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, error) {
@@ -61,7 +61,7 @@ func editMessageText(bot *gotgbot.Bot, args ...any) (*gotgbot.Message, bool, err
 	if opts == nil {
 		return nil, false, fmt.Errorf("missing EditMessageText options")
 	}
-	return editMessageText(bot, opts)
+	return bot.EditMessageText(opts)
 }
 
 func MaybeInaccessibleToMessage(message gotgbot.MaybeInaccessibleMessage) *gotgbot.Message {
