@@ -395,3 +395,44 @@ func TestPythonParityFormattedInputPreservesTelegramEntitiesAndUTF16Offsets(t *t
 		t.Fatalf("fallback normalization = %q", got)
 	}
 }
+
+func TestPythonParityStartStatusAndAfterDeleteSettingsPages(t *testing.T) {
+	caption, media, about := StartStatusLines(bson.M{})
+	if caption != "Default ✨" || media != "None ❌" || about != "Enabled ✅" {
+		t.Fatalf("default start status mismatch: %q, %q, %q", caption, media, about)
+	}
+	caption, media, about = StartStatusLines(bson.M{
+		"text": "Custom start text", "poster_photo_id": "photo", "about_enabled": false,
+	})
+	if caption != "Added ✅" || media != "Added ✅" || about != "Disabled ❌" {
+		t.Fatalf("custom start status mismatch: %q, %q, %q", caption, media, about)
+	}
+
+	disabledText, disabledMarkup := BuildAfterPage(
+		bson.M{"enabled": false},
+		bson.M{"enabled": true, "callback_button_enabled": true},
+	)
+	if !strings.Contains(disabledText, "Status: DISABLED ❌") {
+		t.Fatalf("After Delete must be disabled when auto-delete is off: %s", disabledText)
+	}
+	disabledLabels := []string{}
+	for _, row := range disabledMarkup.InlineKeyboard {
+		for _, button := range row {
+			disabledLabels = append(disabledLabels, button.Text)
+		}
+	}
+	if disabledLabels[0] != "ENABLE" || disabledLabels[1] != "CLEAR CALLBACK: ON ✅" {
+		t.Fatalf("unexpected disabled After Delete controls: %v", disabledLabels)
+	}
+
+	enabledText, enabledMarkup := BuildAfterPage(
+		bson.M{"enabled": true},
+		bson.M{"enabled": true, "callback_button_enabled": false},
+	)
+	if !strings.Contains(enabledText, "Status: ENABLED ✅") {
+		t.Fatalf("After Delete should be enabled when both settings are on: %s", enabledText)
+	}
+	if enabledMarkup.InlineKeyboard[0][0].Text != "DISABLE" || enabledMarkup.InlineKeyboard[0][1].Text != "CLEAR CALLBACK: OFF ❌" {
+		t.Fatalf("unexpected enabled After Delete controls: %#v", enabledMarkup.InlineKeyboard[0])
+	}
+}
