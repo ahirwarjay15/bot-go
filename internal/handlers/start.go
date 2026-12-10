@@ -1102,7 +1102,7 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, payload string, gateMess
 					if markup != nil {
 						opts.ReplyMarkup = *markup
 					}
-					_, _, editErr = bot.EditMessageText(content, opts)
+					_, _, editErr = editMessageText(bot, content, opts)
 				} else if gateMessage != nil && (gateMessage.Animation != nil || len(gateMessage.Photo) > 0 || gateMessage.Document != nil) {
 					opts := &gotgbot.EditMessageCaptionOpts{
 						ChatId:    userID,
@@ -1124,7 +1124,7 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, payload string, gateMess
 					if markup != nil {
 						opts.ReplyMarkup = *markup
 					}
-					_, _, editErr = bot.EditMessageText(content, opts)
+					_, _, editErr = editMessageText(bot, content, opts)
 				}
 
 				if editErr != nil {
@@ -1235,7 +1235,7 @@ func editForceJoinPost(bot *gotgbot.Bot, msg *gotgbot.Message, text string, mark
 	if markup != nil {
 		opts.ReplyMarkup = *markup
 	}
-	_, _, err := bot.EditMessageText(text, opts)
+	_, _, err := editMessageText(bot, text, opts)
 	return err == nil
 }
 
@@ -1581,7 +1581,7 @@ func HandleAfterDeleteRemove(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = q.Answer(b, nil)
 	if q.Message != nil {
-		if msg := q.Message.ToMessage(); msg != nil {
+		if msg := MaybeInaccessibleToMessage(q.Message); msg != nil {
 			_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
 		}
 	}
@@ -1597,7 +1597,7 @@ func HandleStartAbout(b *gotgbot.Bot, ctx *ext.Context, db *database.Database) e
 	if q.Message == nil || services.IsBanned(q.From.Id) {
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return nil
 	}
@@ -1629,7 +1629,7 @@ func HandleStartAboutBack(b *gotgbot.Bot, ctx *ext.Context, db *database.Databas
 	if q.Message == nil || services.IsBanned(q.From.Id) {
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil {
 		return nil
 	}
@@ -1723,7 +1723,7 @@ func HandleForceJoinRepair(b *gotgbot.Bot, ctx *ext.Context, db *database.Databa
 		_, _ = q.Answer(b, nil)
 		return nil
 	}
-	msg := q.Message.ToMessage()
+	msg := MaybeInaccessibleToMessage(q.Message)
 	if msg == nil || msg.ReplyMarkup == nil {
 		_, _ = q.Answer(b, nil)
 		return nil
@@ -1815,7 +1815,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	userID := q.From.Id
 	var oldPost *gotgbot.Message
 	if q.Message != nil {
-		oldPost = q.Message.ToMessage()
+		oldPost = MaybeInaccessibleToMessage(q.Message)
 	}
 
 	cancelGateAnimation(b, userID, payload, false)
