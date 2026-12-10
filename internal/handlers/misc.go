@@ -19,7 +19,7 @@ import (
 const DefaultInvalid = "<b><i>🚫 Do Not Send Unnecessary Messages to the Bot!</i></b>"
 
 func userMentionHTML(user *gotgbot.User) string {
-	name := user.FirstName
+	name := strings.TrimSpace(strings.TrimSpace(user.FirstName) + " " + strings.TrimSpace(user.LastName))
 	if name == "" {
 		name = "there"
 	}
