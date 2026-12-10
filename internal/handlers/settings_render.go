@@ -670,7 +670,7 @@ func SendButtonSettingsReplyPanel(ctx context.Context, b *gotgbot.Bot, msg *gotg
 	pageText := FormatSettingsPage(fmt.Sprintf("%s\n%s\n\nButton 1: %s\nButton 2: %s\nButton 3: %s", title, body, s1, s2, s3))
 	edited := false
 	if panelChatID != 0 && panelMessageID > 0 {
-		_, _, err := b.EditMessageText(pageText, &gotgbot.EditMessageTextOpts{
+		_, _, err := editMessageText(b, pageText, &gotgbot.EditMessageTextOpts{
 			ChatId:    panelChatID,
 			MessageId: panelMessageID,
 			ParseMode: "HTML",
