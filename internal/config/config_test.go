@@ -59,3 +59,29 @@ func TestSourceChannelAliasUsesPythonAliasPrecedence(t *testing.T) {
 		t.Fatalf("explicit blank SOURCE_CHANNEL_ID must take precedence over DB_CHANNEL_ID, got %v", *got.SourceChannelID)
 	}
 }
+
+func TestPythonParityOwnerAliasesMergeAndDeduplicate(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "123:abc")
+	t.Setenv("MONGODB_URI", "mongodb://localhost:27017")
+	t.Setenv("MONGODB_DB_NAME", "test_db")
+	t.Setenv("OWNER_IDS", "12345,23456")
+	t.Setenv("OWNER_ID", "23456,34567")
+	t.Setenv("OWNER_ID_2", "34567,45678")
+
+	got, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	want := []int64{12345, 23456, 34567, 45678}
+	if len(got.OwnerIDs) != len(want) {
+		t.Fatalf("OwnerIDs = %v, want %v", got.OwnerIDs, want)
+	}
+	for i := range want {
+		if got.OwnerIDs[i] != want[i] {
+			t.Fatalf("OwnerIDs = %v, want %v", got.OwnerIDs, want)
+		}
+	}
+	if _, err := ParseOwnerIDs("0"); err == nil {
+		t.Fatal("zero owner IDs must be rejected")
+	}
+}
