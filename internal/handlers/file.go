@@ -234,7 +234,7 @@ func HandleFileCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	case "file:back":
 		if q.Message != nil {
-			if msg := q.Message.ToMessage(); msg != nil {
+			if msg := MaybeInaccessibleToMessage(q.Message); msg != nil {
 				clearFileCollectionUI(b, store, msg.Chat.Id, q.From.Id)
 			}
 		}
@@ -251,7 +251,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 		_, _ = q.Answer(b, nil)
 		return nil
 	}
-	progressMsg := q.Message.ToMessage()
+	progressMsg := MaybeInaccessibleToMessage(q.Message)
 	if progressMsg == nil {
 		_, _ = q.Answer(b, nil)
 		return nil
@@ -271,7 +271,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 	}
 
 	_, _ = q.Answer(b, nil)
-	_, _, _ = b.EditMessageText("<i>Generating Link Wait a sec...</i>", &gotgbot.EditMessageTextOpts{
+	_, _, _ = editMessageText(b, "<i>Generating Link Wait a sec...</i>", &gotgbot.EditMessageTextOpts{
 		ChatId:    chatID,
 		MessageId: progressMsg.MessageId,
 		ParseMode: "HTML",
@@ -353,7 +353,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 			}
 		}
 		const errText = "Link generation failed. No new files should remain in the storage channel; check bot logs and try again."
-		if _, _, editErr := b.EditMessageText(errText, &gotgbot.EditMessageTextOpts{
+		if _, _, editErr := editMessageText(b, errText, &gotgbot.EditMessageTextOpts{
 			ChatId:    chatID,
 			MessageId: progressMsg.MessageId,
 		}); editErr != nil {
@@ -393,7 +393,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 	}
 	link := fmt.Sprintf("https://t.me/%s?start=%s", me.Username, token)
 
-	if _, _, err := b.EditMessageText(link, &gotgbot.EditMessageTextOpts{
+	if _, _, err := editMessageText(b, link, &gotgbot.EditMessageTextOpts{
 		ChatId:             chatID,
 		MessageId:          progressMsg.MessageId,
 		ReplyMarkup:        *copyLinkKeyboard(link),
