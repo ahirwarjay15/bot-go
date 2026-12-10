@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -314,5 +315,22 @@ func TestPythonParityCollectionAndBatchLimits(t *testing.T) {
 	}
 	if MaxBatchMessages != 1000 {
 		t.Fatalf("batch range limit = %d, want 1000", MaxBatchMessages)
+	}
+}
+
+func TestPythonParityForceJoinMediaLegacyPosterAndLimit(t *testing.T) {
+	if got := ForceJoinMediaItems(bson.M{"poster_file_id": "legacy-gif"}); len(got) != 1 || got[0].Type != "animation" || got[0].FileID != "legacy-gif" {
+		t.Fatalf("legacy animation poster was not preserved: %#v", got)
+	}
+	if got := ForceJoinMediaItems(bson.M{"poster_photo_id": "legacy-photo"}); len(got) != 1 || got[0].Type != "photo" || got[0].FileID != "legacy-photo" {
+		t.Fatalf("legacy photo poster was not preserved: %#v", got)
+	}
+	items := make(bson.A, 12)
+	for i := range items {
+		items[i] = bson.M{"type": "photo", "file_id": fmt.Sprintf("photo-%d", i)}
+	}
+	got := ForceJoinMediaItems(bson.M{"media_items": items})
+	if len(got) != 10 || got[0].FileID != "photo-0" || got[9].FileID != "photo-9" {
+		t.Fatalf("Force Join media list should retain at most the first ten entries: %#v", got)
 	}
 }
