@@ -459,3 +459,21 @@ func TestPythonParityAnimationModeCycleAndSpeedBounds(t *testing.T) {
 		t.Fatalf("modern 1-frame animation should remain valid, got %#v", frames)
 	}
 }
+
+func TestPythonParityForceJoinChannelButtonFallbackAndResolvedURL(t *testing.T) {
+	cfg := bson.M{"button_text": "Private Channel"}
+	fallback := BuildForceJoinChannelButton(cfg, 2, "", "@privatechannel")
+	if fallback == nil || fallback.Text != "Private Channel" || fallback.CallbackData != "forcejoin:repair:@privatechannel" || fallback.Url != "" {
+		t.Fatalf("unresolved invite should retain a repair callback button: %#v", fallback)
+	}
+	resolved := BuildForceJoinChannelButton(cfg, 2, "https://t.me/+invite", "@privatechannel")
+	if resolved == nil || resolved.Url != "https://t.me/+invite" || resolved.CallbackData != "" {
+		t.Fatalf("resolved invite should use the actual URL: %#v", resolved)
+	}
+	if BuildForceJoinChannelButton(cfg, 2, "", "") != nil {
+		t.Fatal("channel button should be omitted only when both target and channel are missing")
+	}
+	if got := UnicodeButtons("📟 UPDATE CHANNEL"); got != "📟 UPDATE CHANNEL" {
+		t.Fatalf("special update-channel label should not be transformed, got %q", got)
+	}
+}
