@@ -281,7 +281,7 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 	progressText := fmt.Sprintf("Generating link, please wait...\n\n➛ Total Messages: %d\n➛ Completed: 0\n➛ Remaining: %d", count, count)
 	promptMid, _ := database.ToInt64(data["prompt_message_id"])
 	if promptMid > 0 {
-		_, _, _ = b.EditMessageText(progressText, &gotgbot.EditMessageTextOpts{
+		_, _, _ = editMessageText(b, progressText, &gotgbot.EditMessageTextOpts{
 			ChatId:    msg.Chat.Id,
 			MessageId: promptMid,
 		})
@@ -324,14 +324,14 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 	kb := copyLinkKeyboard(link)
 	if promptMid > 0 {
 		doneText := fmt.Sprintf("Generating link, please wait...\n\n➛ Total Messages: %d\n➛ Completed: %d\n➛ Remaining: 0", count, count)
-		_, _, _ = b.EditMessageText(doneText, &gotgbot.EditMessageTextOpts{
+		_, _, _ = editMessageText(b, doneText, &gotgbot.EditMessageTextOpts{
 			ChatId:    msg.Chat.Id,
 			MessageId: promptMid,
 		})
 	}
 	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 	if promptMid > 0 {
-		if _, _, editErr := b.EditMessageText(link, &gotgbot.EditMessageTextOpts{
+		if _, _, editErr := editMessageText(b, link, &gotgbot.EditMessageTextOpts{
 			ChatId:             msg.Chat.Id,
 			MessageId:          promptMid,
 			ReplyMarkup:        *kb,
