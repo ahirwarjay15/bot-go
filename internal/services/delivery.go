@@ -90,9 +90,6 @@ func scheduledMessageIDChunks(messageIDs []int64) [][]int64 {
 	seen := make(map[int64]struct{}, len(messageIDs))
 	unique := make([]int64, 0, len(messageIDs))
 	for _, mid := range messageIDs {
-		if mid <= 0 {
-			continue
-		}
 		if _, ok := seen[mid]; ok {
 			continue
 		}
