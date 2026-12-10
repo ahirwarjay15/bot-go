@@ -507,6 +507,19 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 	}
 }
 
+func shouldReceiveAnimeMessage(msg *gotgbot.Message, state string, sessionChatID int64) bool {
+	if msg == nil || msg.From == nil || msg.Chat.Type != "private" {
+		return false
+	}
+	if state != StateAnimeWaiting && state != StateAnimeCollecting {
+		return false
+	}
+	if strings.HasPrefix(msg.Text, "/") {
+		return false
+	}
+	return sessionChatID != 0
+}
+
 func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, store *fsm.MemoryStorage) bool {
 	msg := ctx.EffectiveMessage
 	if msg == nil || msg.From == nil || msg.Chat.Type != "private" {
@@ -525,14 +538,9 @@ func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	defer mu.Unlock()
 
 	st := store.GetState(userID, userID)
-	if st != StateAnimeWaiting && st != StateAnimeCollecting {
-		return false
-	}
-	if strings.HasPrefix(msg.Text, "/") {
-		return false
-	}
 	data := store.GetData(userID, userID)
-	if sessChat, ok := database.ToInt64(data["session_chat_id"]); !ok || sessChat == 0 {
+	sessChat, _ := database.ToInt64(data["session_chat_id"])
+	if !shouldReceiveAnimeMessage(msg, st, sessChat) {
 		return false
 	}
 
