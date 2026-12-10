@@ -362,7 +362,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			editedCarrier := false
 			if cc, ok1 := database.ToInt64(curData["forcejoin_carrier_chat_id"]); ok1 && cc != 0 {
 				if cmid, ok2 := database.ToInt64(curData["forcejoin_carrier_message_id"]); ok2 && cmid > 0 {
-					if _, _, eErr := b.EditMessageText(modeText, &gotgbot.EditMessageTextOpts{
+					if _, _, eErr := editMessageText(b, modeText, &gotgbot.EditMessageTextOpts{
 						ChatId:      cc,
 						MessageId:   cmid,
 						ParseMode:   "HTML",
