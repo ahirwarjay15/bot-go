@@ -33,14 +33,19 @@ func (c *NoPreviewBotClient) RequestWithContext(
 	params map[string]any,
 	opts *gotgbot.RequestOpts,
 ) (json.RawMessage, error) {
-	if method == "sendMessage" || method == "editMessageText" {
+	if method == "sendMessage" || method == "editMessageText" ||
+		method == "sendPhoto" || method == "sendAnimation" || method == "sendDocument" ||
+		method == "sendVideo" || method == "sendAudio" || method == "sendVoice" ||
+		method == "editMessageCaption" {
 		copied := make(map[string]any, len(params)+2)
 		for k, v := range params {
 			copied[k] = v
 		}
 		applyDefaultItalicToPlainText(copied)
-		if _, exists := copied["link_preview_options"]; !exists {
-			copied["link_preview_options"] = `{"is_disabled":true}`
+		if method == "sendMessage" || method == "editMessageText" {
+			if _, exists := copied["link_preview_options"]; !exists {
+				copied["link_preview_options"] = `{"is_disabled":true}`
+			}
 		}
 		return c.BaseBotClient.RequestWithContext(ctx, token, method, copied, opts)
 	}
@@ -58,14 +63,21 @@ var telegramFormattingTags = []string{
 // applyDefaultItalicToPlainText italicizes only unformatted outgoing text.
 // Existing HTML/Markdown formatting and explicit Telegram entities are preserved.
 func applyDefaultItalicToPlainText(params map[string]any) {
-	value, ok := params["text"].(string)
+	field := "text"
+	entityField := "entities"
+	value, ok := params[field].(string)
+	if !ok {
+		field = "caption"
+		entityField = "caption_entities"
+		value, ok = params[field].(string)
+	}
 	if !ok || strings.TrimSpace(value) == "" {
 		return
 	}
-	if entities, ok := params["entities"].([]any); ok && len(entities) > 0 {
+	if entities, ok := params[entityField].([]any); ok && len(entities) > 0 {
 		return
 	}
-	if entities, ok := params["entities"].([]map[string]any); ok && len(entities) > 0 {
+	if entities, ok := params[entityField].([]map[string]any); ok && len(entities) > 0 {
 		return
 	}
 	parseMode, _ := params["parse_mode"].(string)
@@ -81,7 +93,7 @@ func applyDefaultItalicToPlainText(params map[string]any) {
 	if parseMode == "" {
 		value = html.EscapeString(value)
 	}
-	params["text"] = "<i>" + value + "</i>"
+	params[field] = "<i>" + value + "</i>"
 	params["parse_mode"] = "HTML"
 }
 
