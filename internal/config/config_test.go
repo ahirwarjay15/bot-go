@@ -85,3 +85,33 @@ func TestPythonParityOwnerAliasesMergeAndDeduplicate(t *testing.T) {
 		t.Fatal("zero owner IDs must be rejected")
 	}
 }
+
+func TestPythonParityEnvironmentNamesAreCaseInsensitive(t *testing.T) {
+	t.Setenv("bot_token", "123:abc")
+	t.Setenv("mongodb_uri", "mongodb://localhost:27017")
+	t.Setenv("mongodb_db_name", "test_db")
+	t.Setenv("owner_id_1", "12345")
+	t.Setenv("source_channel_id", "-1001234567890")
+	t.Setenv("force_join_channels", "@one, @two")
+	t.Setenv("log_level", "debug")
+
+	got, err := Load()
+	if err != nil {
+		t.Fatalf("Load() should accept case-insensitive environment names: %v", err)
+	}
+	if got.BotToken != "123:abc" || got.MongoDBURI != "mongodb://localhost:27017" {
+		t.Fatalf("case-insensitive required settings were not loaded: %#v", got)
+	}
+	if got.OwnerID() != 12345 {
+		t.Fatalf("case-insensitive numbered owner was not loaded: %v", got.OwnerIDs)
+	}
+	if got.SourceChannelID == nil || *got.SourceChannelID != -1001234567890 {
+		t.Fatalf("case-insensitive source channel was not loaded: %v", got.SourceChannelID)
+	}
+	if len(got.ForceJoinChannels) != 2 || got.ForceJoinChannels[0] != "@one" || got.ForceJoinChannels[1] != "@two" {
+		t.Fatalf("case-insensitive Force Join channels were not loaded: %v", got.ForceJoinChannels)
+	}
+	if got.LogLevel != "DEBUG" {
+		t.Fatalf("case-insensitive log level was not normalized: %s", got.LogLevel)
+	}
+}
