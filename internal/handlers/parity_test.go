@@ -229,3 +229,53 @@ func TestPythonParityPendingRequestExpiryRequiresCompactTimestamp(t *testing.T) 
 		t.Fatal("legacy requested_at field must not count as a compact timestamp")
 	}
 }
+
+func TestPythonParityTimeLabelsAndForceJoinButtonLimits(t *testing.T) {
+	for _, tc := range []struct{ minutes int; want string }{
+		{2, "2m"}, {30, "30m"}, {60, "1h"}, {180, "3h"}, {1440, "24h"},
+	} {
+		if got := TimeLabel(tc.minutes); got != tc.want {
+			t.Errorf("TimeLabel(%d) = %q, want %q", tc.minutes, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ minutes int; want string }{
+		{30, "30 ᴍɪɴᴜᴛᴇs"}, {60, "1 hour"}, {180, "3 hours"},
+	} {
+		if got := TimeWords(tc.minutes); got != tc.want {
+			t.Errorf("TimeWords(%d) = %q, want %q", tc.minutes, got, tc.want)
+		}
+	}
+	long := strings.Repeat("界", 70)
+	if got := ForceJoinButtonLabel(bson.M{"button_text": long}, 1); len([]rune(got)) != 64 {
+		t.Fatalf("Force Join button label should be limited to 64 Unicode characters, got %d", len([]rune(got)))
+	}
+	if !ValidButtonText("A") || !ValidButtonText(strings.Repeat("x", 64)) {
+		t.Fatal("valid 1-64 character labels should be accepted")
+	}
+	if ValidButtonText("") || ValidButtonText("   ") || ValidButtonText(strings.Repeat("x", 65)) {
+		t.Fatal("empty, whitespace-only, and over-limit labels should be rejected")
+	}
+}
+
+func TestPythonParityShortenerTargetCommandAndPlainDomain(t *testing.T) {
+	cases := map[string]string{
+		"https://example.com/a": "https://example.com/a",
+		"Check https://example.com/a).": "https://example.com/a",
+		"example.com": "https://example.com",
+		"/batch": "",
+		"ftp://example.com": "",
+	}
+	for input, want := range cases {
+		if got := ExtractShortenerTarget(input); got != want {
+			t.Errorf("ExtractShortenerTarget(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestPythonParitySettingsHomeDescriptionKeepsItalicMarkup(t *testing.T) {
+	input := "CUSTOMIZE\n<i>✰ Name: Bot</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>"
+	got := FormatSettingsPage(input)
+	if !strings.Contains(got, "<i>Configure Bot Settings Using the Buttons Below.</i>") {
+		t.Fatalf("settings page normalization removed italic home description: %s", got)
+	}
+}
