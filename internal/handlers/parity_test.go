@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/ahirwarjay15/bot-go/internal/config"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
@@ -490,5 +491,27 @@ func TestPythonParityInvalidPostMentionsFirstNameOnly(t *testing.T) {
 	want := `<a href="tg://user?id=44">First</a>|First|Last`
 	if got != want {
 		t.Fatalf("invalid-post user variables should use first-name mention, got %s", got)
+	}
+}
+
+func TestPythonParityEffectiveForceJoinChannelsAndEnvironmentFallback(t *testing.T) {
+	settings := &config.Settings{ForceJoinChannels: []string{"@envchannel", "t.me/Second/123"}}
+	fallback, err := EffectiveForceJoinChannels(context.Background(), nil, settings, bson.M{
+		"channels": bson.A{}, "channels_override": false,
+	})
+	if err != nil || strings.Join(fallback, "|") != "@envchannel|@Second" {
+		t.Fatalf("empty unmodified channel list should use environment defaults, got %v err=%v", fallback, err)
+	}
+	explicitEmpty, err := EffectiveForceJoinChannels(context.Background(), nil, settings, bson.M{
+		"channels": bson.A{}, "channels_override": true,
+	})
+	if err != nil || len(explicitEmpty) != 0 {
+		t.Fatalf("explicit empty override should disable Force Join channels, got %v err=%v", explicitEmpty, err)
+	}
+	configured, err := EffectiveForceJoinChannels(context.Background(), nil, settings, bson.M{
+		"channels": bson.A{"https://t.me/One/123", "@Two/extra", "tg://resolve?domain=Three&start=x"},
+	})
+	if err != nil || strings.Join(configured, "|") != "@One|@Two|@Three" {
+		t.Fatalf("configured Force Join references were not normalized: %v err=%v", configured, err)
 	}
 }
