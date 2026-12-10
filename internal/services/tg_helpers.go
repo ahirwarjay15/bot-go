@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"errors"
 	"net/http"
 	"strconv"
@@ -33,16 +34,55 @@ func (c *NoPreviewBotClient) RequestWithContext(
 	opts *gotgbot.RequestOpts,
 ) (json.RawMessage, error) {
 	if method == "sendMessage" || method == "editMessageText" {
-		copied := make(map[string]any, len(params)+1)
+		copied := make(map[string]any, len(params)+2)
 		for k, v := range params {
 			copied[k] = v
 		}
+		applyDefaultItalicToPlainText(copied)
 		if _, exists := copied["link_preview_options"]; !exists {
 			copied["link_preview_options"] = `{"is_disabled":true}`
 		}
 		return c.BaseBotClient.RequestWithContext(ctx, token, method, copied, opts)
 	}
 	return c.BaseBotClient.RequestWithContext(ctx, token, method, params, opts)
+}
+
+
+var telegramFormattingTags = []string{
+	"<b", "</b", "<strong", "</strong", "<i", "</i", "<em", "</em",
+	"<u", "</u", "<ins", "</ins", "<s", "</s", "<strike", "</strike",
+	"<del", "</del", "<code", "</code", "<pre", "</pre", "<a ", "</a",
+	"<blockquote", "</blockquote", "<tg-spoiler", "</tg-spoiler", "<span", "</span",
+}
+
+// applyDefaultItalicToPlainText italicizes only unformatted outgoing text.
+// Existing HTML/Markdown formatting and explicit Telegram entities are preserved.
+func applyDefaultItalicToPlainText(params map[string]any) {
+	value, ok := params["text"].(string)
+	if !ok || strings.TrimSpace(value) == "" {
+		return
+	}
+	if entities, ok := params["entities"].([]any); ok && len(entities) > 0 {
+		return
+	}
+	if entities, ok := params["entities"].([]map[string]any); ok && len(entities) > 0 {
+		return
+	}
+	parseMode, _ := params["parse_mode"].(string)
+	if parseMode != "" && !strings.EqualFold(parseMode, "HTML") {
+		return
+	}
+	lower := strings.ToLower(value)
+	for _, tag := range telegramFormattingTags {
+		if strings.Contains(lower, tag) {
+			return
+		}
+	}
+	if parseMode == "" {
+		value = html.EscapeString(value)
+	}
+	params["text"] = "<i>" + value + "</i>"
+	params["parse_mode"] = "HTML"
 }
 
 // RetryAfterSeconds extracts Telegram's flood-control retry_after value if err is a 429 TelegramError.
