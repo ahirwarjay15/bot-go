@@ -91,27 +91,19 @@ func BroadcastConfirmationKeyboard(draftKey string) *gotgbot.InlineKeyboardMarku
 
 func HandleRemoveBotPinServiceMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 	msg := ctx.EffectiveMessage
-	if msg == nil || msg.PinnedMessage == nil {
+	if b == nil || msg == nil || msg.PinnedMessage == nil {
 		return nil
 	}
 
-	// Match the Python bot's behavior: only remove a pin-service notification
-	// when the pinned message itself was sent by this bot.
+	// Match Python's pinned.from_user.id check. gotgbot already knows the
+	// authenticated bot ID from its token; do not make a getMe request here,
+	// because an identity lookup failure must not leave every pin notice behind.
 	pinned := MaybeInaccessibleToMessage(msg.PinnedMessage)
-	if pinned == nil || pinned.From == nil {
+	if pinned == nil || pinned.From == nil || b.Id == 0 || pinned.From.Id != b.Id {
 		return nil
 	}
 
-	botUser, err := services.GetBotIdentity(b)
-	if err != nil {
-		slog.Debug("Could not resolve bot identity for pin service message", "err", err)
-		return nil
-	}
-	if botUser == nil || pinned.From.Id != botUser.Id {
-		return nil
-	}
-
-	// Delete the service notification, not the actual pinned message.
+	// Delete the Telegram service notification, not the actual pinned message.
 	if _, deleteErr := b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil); deleteErr != nil {
 		slog.Debug("Could not remove bot pin service message", "chat_id", msg.Chat.Id, "message_id", msg.MessageId, "err", deleteErr)
 	}
