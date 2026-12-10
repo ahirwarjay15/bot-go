@@ -45,10 +45,11 @@ func parseLogLevel(raw string) slog.Level {
 }
 
 func getServiceRole() (string, error) {
-	role := strings.ToLower(strings.TrimSpace(os.Getenv("SERVICE_ROLE")))
-	if role == "" {
+	role, configured := os.LookupEnv("SERVICE_ROLE")
+	if !configured {
 		role = "all"
 	}
+	role = strings.ToLower(strings.TrimSpace(role))
 	switch role {
 	case "all", "polling", "worker":
 		return role, nil
