@@ -44,20 +44,6 @@ func parseLogLevel(raw string) slog.Level {
 	}
 }
 
-func getServiceRole() (string, error) {
-	role, configured := os.LookupEnv("SERVICE_ROLE")
-	if !configured {
-		role = "all"
-	}
-	role = strings.ToLower(strings.TrimSpace(role))
-	switch role {
-	case "all", "polling", "worker":
-		return role, nil
-	default:
-		return "", fmt.Errorf("Invalid SERVICE_ROLE=%q; expected one of: all, polling, worker", role)
-	}
-}
-
 func newHealthHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -434,11 +420,6 @@ func main() {
 		_ = healthSrv.Shutdown(shutdownCtx)
 	}()
 
-	role, err := getServiceRole()
-	if err != nil {
-		slog.Error("Invalid service role", "err", err)
-		os.Exit(1)
-	}
 	settings, err := config.GetSettings()
 	if err != nil {
 		slog.Error("Configuration error", "err", err)
@@ -447,7 +428,7 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: parseLogLevel(settings.LogLevel),
 	})))
-	slog.Info("Starting bot", "service_role", role)
+	slog.Info("Starting bot")
 
 	bot, err := gotgbot.NewBot(settings.BotToken, &gotgbot.BotOpts{BotClient: services.NewNoPreviewBotClient()})
 	if err != nil {
@@ -455,7 +436,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	db := database.NewDatabase(settings, role != "polling", role != "polling")
+	db := database.NewDatabase(settings, true, true)
 	if err := connectDatabaseWithRetry(ctx, db, 5*time.Second, 60*time.Second); err != nil {
 		slog.Error("Stopped before MongoDB became ready", "err", err)
 		return
@@ -466,17 +447,13 @@ func main() {
 		_ = db.Close(closeCtx)
 	}()
 
-	if role == "all" || role == "polling" {
-		services.ConfigureBotCommands(ctx, bot, settings, db.DB)
-	}
-	if role == "worker" {
-		if _, err := database.CleanupLegacyDatabase(ctx, bot, db.Client, settings.MongoDBDBName); err != nil {
-			slog.Error("Legacy database cleanup failed", "err", err)
-		}
+	services.ConfigureBotCommands(ctx, bot, settings, db.DB)
+	if _, err := database.CleanupLegacyDatabase(ctx, bot, db.Client, settings.MongoDBDBName); err != nil {
+		slog.Error("Legacy database cleanup failed", "err", err)
 	}
 
 	var wg sync.WaitGroup
-	if role == "all" || role == "worker" {
+	{
 		workers := []struct {
 			name string
 			fn   func(context.Context) error
@@ -504,9 +481,9 @@ func main() {
 	}
 
 	serviceReady.Store(true)
-	slog.Info("Bot is ready", "service_role", role)
+	slog.Info("Bot is ready")
 
-	if role == "all" || role == "polling" {
+	{
 		store := fsm.NewMemoryStorage()
 		dispatcher := buildDispatcher(settings, db, store)
 		updater := ext.NewUpdater(dispatcher, nil)
@@ -515,8 +492,6 @@ func main() {
 			slog.Error("Polling exited with error", "err", err)
 		}
 		stop()
-	} else {
-		<-ctx.Done()
 	}
 
 	wg.Wait()
