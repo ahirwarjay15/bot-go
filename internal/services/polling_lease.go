@@ -122,6 +122,10 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		DropPendingUpdates: false,
 		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
 			Timeout:        25,
+			RequestOpts: &gotgbot.RequestOpts{
+				// gotgbot defaults HTTP requests to 5s; long polling needs a larger HTTP deadline.
+				Timeout: 35 * time.Second,
+			},
 			AllowedUpdates: allowedUpdates,
 		},
 	}); err != nil {
