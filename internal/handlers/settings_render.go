@@ -595,7 +595,7 @@ func RenderCustomButtons(ctx context.Context, b *gotgbot.Bot, q *gotgbot.Callbac
 		rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "✚", CallbackData: "settings:custom_button_add"}})
 	}
 	rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "❮❮ BACK", CallbackData: "settings:home"}})
-	EditSettingsPage(b, q, "Custom Button:\n\nYou can add a custom buttons to your files.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
+	EditSettingsPage(b, q, "CUSTOM BUTTON\n\nYou can add a custom buttons to your files.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
 
 func RenderMods(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
