@@ -466,7 +466,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 					rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "✚", CallbackData: "settings:custom_button_add"}})
 				}
 				rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "❮❮ BACK", CallbackData: "settings:home"}})
-				RefreshSettingsPanel(b, pChat, pMid, "Custom Button:\n\nYou can add a custom buttons to your files.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
+				RefreshSettingsPanel(b, pChat, pMid, "CUSTOM BUTTON\n\nYou can add a custom buttons to your files.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
 			}
 		}
 		ClearStatePreservingPrompts(store, chatID, userID)
