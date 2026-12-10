@@ -293,12 +293,6 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			return bothandlers.HandleStartCommand(b, ctx, settings, db, store)
 		}
 
-		if isCommand && msg.From != nil {
-			if isMod, _ := services.IsOwnerOrModerator(context.Background(), db.DB, msg.From.Id, settings); !isMod {
-				return bothandlers.HandleInvalidPost(b, ctx, settings, db, false)
-			}
-		}
-
 		if cmd == "cancel" {
 			if bothandlers.HandleFileCancel(b, ctx, store) {
 				return nil
