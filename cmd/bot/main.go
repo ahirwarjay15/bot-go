@@ -29,7 +29,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-var serviceReady atomic.Bool
+var (
+	serviceReady  atomic.Bool
+	databaseReady atomic.Bool
+	pollingReady  atomic.Bool
+)
 
 func parseLogLevel(raw string) slog.Level {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
@@ -428,6 +432,8 @@ func main() {
 
 	defer func() {
 		serviceReady.Store(false)
+		pollingReady.Store(false)
+		databaseReady.Store(false)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = healthSrv.Shutdown(shutdownCtx)
@@ -454,6 +460,7 @@ func main() {
 		slog.Error("Stopped before MongoDB became ready", "err", err)
 		return
 	}
+	databaseReady.Store(true)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -499,9 +506,10 @@ func main() {
 		dispatcher := buildDispatcher(settings, db, store)
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
-		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() { serviceReady.Store(true); slog.Info("Bot polling is ready") }); err != nil && !errors.Is(err, context.Canceled) {
+		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() { pollingReady.Store(true); serviceReady.Store(databaseReady.Load() && pollingReady.Load()); slog.Info("Bot polling is ready") }); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}
+		pollingReady.Store(false)
 		serviceReady.Store(false)
 		stop()
 	}
