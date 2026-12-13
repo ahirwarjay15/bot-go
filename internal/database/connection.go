@@ -220,9 +220,18 @@ func (d *Database) Connect(ctx context.Context) error {
 	}); err != nil {
 		return cleanupOnFail(err)
 	}
+	recipientIndexes, err := indexNames(ctx, d.DB.Collection("broadcast_recipients"))
+	if err != nil {
+		return cleanupOnFail(err)
+	}
+	if _, exists := recipientIndexes["job_id_1_status_1"]; exists {
+		if err := d.DB.Collection("broadcast_recipients").Indexes().DropOne(ctx, "job_id_1_status_1"); err != nil {
+			return cleanupOnFail(err)
+		}
+	}
 	if _, err := d.DB.Collection("broadcast_recipients").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "job_id", Value: 1}, {Key: "user_id", Value: 1}}, Options: options.Index().SetUnique(true)},
-		{Keys: bson.D{{Key: "job_id", Value: 1}, {Key: "status", Value: 1}}},
+		{Keys: bson.D{{Key: "job_id", Value: 1}, {Key: "status", Value: 1}, {Key: "user_id", Value: 1}}, Options: options.Index().SetName("job_status_user")},
 		{Keys: bson.D{{Key: "job_id", Value: 1}, {Key: "status", Value: 1}, {Key: "retry_at", Value: 1}}, Options: options.Index().SetName("job_status_retry_at")},
 	}); err != nil {
 		return cleanupOnFail(err)
