@@ -214,6 +214,9 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 
 func retryFailedBroadcastKeyboard(jobID any) *gotgbot.InlineKeyboardMarkup {
 	id := fmt.Sprint(jobID)
+	if objectID, ok := jobID.(bson.ObjectID); ok {
+		id = objectID.Hex()
+	}
 	return &gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
 		{Text: "ʀᴇᴛʀʏ ғᴀɪʟᴇᴅ ᴜsᴇʀs", CallbackData: "broadcast:retryfailed:" + id},
 	}}}
