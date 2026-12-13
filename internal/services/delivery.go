@@ -936,6 +936,9 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 							"$unset": bson.M{"claimed_at": ""},
 						},
 					)
+				} else if task["final_retry_at"] != nil {
+					slog.Error("Final 04:00 Auto Delete retry failed; deleting exhausted task", "task_id", task["_id"], "err", execErr)
+					_, _ = db.Collection("tasks").DeleteOne(ctx, bson.M{"_id": task["_id"]})
 				} else {
 					slog.Error("Expiry task exhausted 3 retries; retaining it for the next 04:00 final attempt", "task_id", task["_id"], "err", execErr)
 					_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "failed", "retry_count": 3, "exhausted_at": time.Now().UTC(), "last_error_at": time.Now().UTC()}, "$unset": bson.M{"claimed_at": "", "deadline": ""}})
