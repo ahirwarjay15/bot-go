@@ -676,6 +676,19 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	return sentCount, failedCount, nil
 }
 
+// RetryExhaustedAutoDeleteTasks requeues only tasks exhausted during the previous IST calendar day.
+// The existing change-stream worker performs the single final attempt; retry_count remains 3,
+// so a failure on that attempt is terminal and the task is removed by the worker.
+func RetryExhaustedAutoDeleteTasks(ctx context.Context, db *mongo.Database, _ *gotgbot.Bot, previousDayStart, currentDayStart time.Time) (int64, error) {
+	res, err := db.Collection("tasks").UpdateMany(
+		ctx,
+		bson.M{"status": "failed", "retry_count": bson.M{"$gte": 3}, "exhausted_at": bson.M{"$gte": previousDayStart, "$lt": currentDayStart}},
+		bson.M{"$set": bson.M{"status": "pending", "deadline": time.Now().UTC(), "final_retry_at": time.Now().UTC()}, "$unset": bson.M{"claimed_at": ""}},
+	)
+	if err != nil { return 0, err }
+	return res.ModifiedCount, nil
+}
+
 // RunTaskWorker watches MongoDB Change Streams for pending expiry tasks and executes bulk deletions + after-delete updates.
 func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) error {
 	now := time.Now().UTC()
@@ -925,8 +938,8 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 						},
 					)
 				} else {
-					slog.Error("Expiry task exhausted 3 retries; deleting task", "task_id", task["_id"], "err", execErr)
-					_, _ = db.Collection("tasks").DeleteOne(ctx, bson.M{"_id": task["_id"]})
+					slog.Error("Expiry task exhausted 3 retries; retaining it for the next 04:00 final attempt", "task_id", task["_id"], "err", execErr)
+					_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "failed", "retry_count": 3, "exhausted_at": time.Now().UTC(), "last_error_at": time.Now().UTC()}, "$unset": bson.M{"claimed_at": "", "deadline": ""}})
 				}
 			}
 		}
