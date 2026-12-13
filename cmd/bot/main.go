@@ -146,7 +146,7 @@ func superviseWorker(ctx context.Context, name string, restartDelay time.Duratio
 	}
 }
 
-func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database) error {
+func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database, bot *gotgbot.Bot) error {
 	tz, err := time.LoadLocation("Asia/Kolkata")
 	if err != nil {
 		tz = time.FixedZone("IST", 5*3600+30*60)
@@ -169,6 +169,11 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database) erro
 		case <-timer.C:
 		}
 
+		nowLocal := time.Now().In(tz)
+		todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, tz)
+		previousDayStart := todayStart.AddDate(0, 0, -1).UTC()
+		currentDayStart := todayStart.UTC()
+		retried, retryErr := services.RetryExhaustedAutoDeleteTasks(ctx, db, bot, previousDayStart, currentDayStart)
 		cutoff := time.Now().UTC().Add(-24 * time.Hour)
 		transients, tErr := database.CleanupCompletedTransients(ctx, db)
 		draftRes, dErr := db.Collection("broadcast_drafts").DeleteMany(ctx, bson.M{
@@ -176,9 +181,9 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database) erro
 			"created_at": bson.M{"$lte": cutoff},
 		})
 		expiredReqs, eErr := bothandlers.CleanupExpiredPendingJoinRequests(ctx, db)
-		if tErr != nil || dErr != nil || eErr != nil {
+		if retryErr != nil || tErr != nil || dErr != nil || eErr != nil {
 			slog.Error("Daily database retention cleanup failed; will retry next day at 04:00",
-				"transients_err", tErr, "drafts_err", dErr, "requests_err", eErr)
+				"auto_delete_retry_err", retryErr, "transients_err", tErr, "drafts_err", dErr, "requests_err", eErr)
 			continue
 		}
 		var deletedDrafts int64
@@ -186,6 +191,7 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database) erro
 			deletedDrafts = draftRes.DeletedCount
 		}
 		slog.Info("04:00 daily cleanup finished",
+			"auto_delete_final_retries", retried,
 			"transients", transients,
 			"old_drafts", deletedDrafts,
 			"expired_join_requests", expiredReqs,
@@ -475,7 +481,7 @@ func main() {
 			},
 			{
 				name: "daily-database-cleanup-worker",
-				fn:   func(c context.Context) error { return runDailyDatabaseCleanupWorker(c, db.DB) },
+				fn:   func(c context.Context) error { return runDailyDatabaseCleanupWorker(c, db.DB, bot) },
 			},
 		}
 		for _, w := range workers {
@@ -487,17 +493,16 @@ func main() {
 		}
 	}
 
-	serviceReady.Store(true)
-	slog.Info("Bot is ready")
 
 	{
 		store := fsm.NewMemoryStorage()
 		dispatcher := buildDispatcher(settings, db, store)
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
-		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates); err != nil && !errors.Is(err, context.Canceled) {
+		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() { serviceReady.Store(true); slog.Info("Bot polling is ready") }); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}
+		serviceReady.Store(false)
 		stop()
 	}
 
