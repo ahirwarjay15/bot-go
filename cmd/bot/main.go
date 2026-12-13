@@ -169,8 +169,8 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database, bot 
 		case <-timer.C:
 		}
 
-		nowLocal := time.Now().In(tz)
-		todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, tz)
+		cleanupLocal := time.Now().In(tz)
+		todayStart := time.Date(cleanupLocal.Year(), cleanupLocal.Month(), cleanupLocal.Day(), 0, 0, 0, 0, tz)
 		previousDayStart := todayStart.AddDate(0, 0, -1).UTC()
 		currentDayStart := todayStart.UTC()
 		retried, retryErr := services.RetryExhaustedAutoDeleteTasks(ctx, db, bot, previousDayStart, currentDayStart)
