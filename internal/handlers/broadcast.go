@@ -212,6 +212,24 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	return nil
 }
 
+func retryFailedBroadcastKeyboard(jobID any) *gotgbot.InlineKeyboardMarkup {
+	id := fmt.Sprint(jobID)
+	return &gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
+		{Text: "ʀᴇᴛʀʏ ғᴀɪʟᴇᴅ ᴜsᴇʀs", CallbackData: "broadcast:retryfailed:" + id},
+	}}}
+}
+
+func mergeBroadcastCounts(previous, current map[string]int64) map[string]int64 {
+	out := make(map[string]int64, 5)
+	for _, status := range []string{"sent", "failed", "blocked", "unknown", "skipped_banned"} {
+		out[status] = previous[status] + current[status]
+	}
+	if len(previous) > 0 {
+		out["failed"] = current["failed"]
+	}
+	return out
+}
+
 func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database) error {
 	q := ctx.CallbackQuery
 	if q == nil {
@@ -235,6 +253,41 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	var qMsg *gotgbot.Message
 	if q.Message != nil {
 		qMsg = MaybeInaccessibleToMessage(q.Message)
+	}
+
+	if action == "retryfailed" {
+		jobID, err := bson.ObjectIDFromHex(draftKey)
+		if err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Invalid retry request.", ShowAlert: true})
+			return nil
+		}
+		var job bson.M
+		if err := db.DB.Collection("broadcast_jobs").FindOne(bg, bson.M{
+			"_id": jobID, "admin_id": adminID, "status": "retryable",
+		}).Decode(&job); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "No failed recipients are waiting for retry.", ShowAlert: true})
+			return nil
+		}
+		res, err := db.DB.Collection("broadcast_recipients").UpdateMany(
+			bg, bson.M{"job_id": jobID, "status": "failed"},
+			bson.M{"$set": bson.M{"status": "pending"}, "$inc": bson.M{"attempts": 1},
+				"$unset": bson.M{"error": "", "finished_at": "", "retry_at": ""}},
+		)
+		if err != nil || res.ModifiedCount == 0 {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "No failed recipients are available to retry.", ShowAlert: true})
+			return nil
+		}
+		_, _ = db.DB.Collection("broadcast_jobs").UpdateOne(
+			bg, bson.M{"_id": jobID, "status": "retryable"},
+			bson.M{"$set": bson.M{"status": "processing", "retry_started_at": time.Now().UTC()}},
+		)
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: fmt.Sprintf("Retry queued for %d failed users.", res.ModifiedCount)})
+		if qMsg != nil {
+			_, _, _ = editMessageText(b, "<i>Retrying failed broadcast recipients.</i>", &gotgbot.EditMessageTextOpts{
+				ChatId: qMsg.Chat.Id, MessageId: qMsg.MessageId, ParseMode: "HTML",
+			})
+		}
+		return nil
 	}
 
 	if action == "no" || action == "back" {
@@ -386,21 +439,17 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 	pipeline := mongo.Pipeline{
 		{{Key: "$match", Value: bson.M{
 			"$or": bson.A{
-				bson.M{
-					"ns.coll":             bson.M{"$in": bson.A{"broadcast_jobs", "broadcast_drafts"}},
-					"operationType":       bson.M{"$in": bson.A{"insert", "update", "replace", "delete"}},
-					"fullDocument.status": bson.M{"$in": bson.A{"queued", "preparing", "pending", "processing", "reporting"}},
-				},
-				bson.M{
-					"ns.coll":       "broadcast_recipients",
-					"operationType": bson.M{"$in": bson.A{"insert", "update", "replace", "delete"}},
-				},
+				bson.M{"ns.coll": bson.M{"$in": bson.A{"broadcast_jobs", "broadcast_drafts"}}, "operationType": "insert",
+					"fullDocument.status": bson.M{"$in": bson.A{"queued", "preparing", "pending", "processing", "reporting"}}},
+				bson.M{"ns.coll": bson.M{"$in": bson.A{"broadcast_jobs", "broadcast_drafts"}}, "operationType": "replace",
+					"fullDocument.status": bson.M{"$in": bson.A{"queued", "preparing", "pending", "processing", "reporting"}}},
+				bson.M{"ns.coll": bson.M{"$in": bson.A{"broadcast_jobs", "broadcast_drafts"}}, "operationType": "update",
+					"updateDescription.updatedFields.status": bson.M{"$in": bson.A{"queued", "preparing", "pending", "processing", "reporting"}}},
+				bson.M{"ns.coll": "broadcast_recipients", "operationType": bson.M{"$in": bson.A{"insert", "update", "replace", "delete"}}},
 			},
 		}}},
 	}
-	streamOpts := options.ChangeStream().
-		SetFullDocument(options.UpdateLookup).
-		SetMaxAwaitTime(10 * time.Minute)
+	streamOpts := options.ChangeStream().SetMaxAwaitTime(10 * time.Minute)
 	stream, err := db.Watch(ctx, pipeline, streamOpts)
 	if err != nil {
 		return fmt.Errorf("broadcast change stream startup failed: %w", err)
@@ -614,22 +663,37 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 				c, _ := db.Collection("broadcast_recipients").CountDocuments(ctx, bson.M{"job_id": jobID, "status": st})
 				counts[st] = c
 			}
-			report := FormatBroadcastReport(counts)
+			previous := make(map[string]int64)
+			if raw, ok := database.AsMap(job["previous_counts"]); ok {
+				for key, value := range raw {
+					if count, valid := database.ToInt64(value); valid { previous[key] = count }
+				}
+			}
+			combined := mergeBroadcastCounts(previous, counts)
+			report := FormatBroadcastReport(combined)
 			reportChatID, _ := database.ToInt64(job["report_chat_id"])
 			reportMsgID, hasMsgID := database.ToInt64(job["report_message_id"])
+			var retryMarkup *gotgbot.InlineKeyboardMarkup
+			if counts["failed"] > 0 { retryMarkup = retryFailedBroadcastKeyboard(jobID) }
 			if hasMsgID && reportMsgID > 0 {
-				_, _, _ = editMessageTextWithContext(ctx, bot, report, &gotgbot.EditMessageTextOpts{
-					ChatId:    reportChatID,
-					MessageId: reportMsgID,
-					ParseMode: "HTML",
-				})
+				opts := &gotgbot.EditMessageTextOpts{ChatId: reportChatID, MessageId: reportMsgID, ParseMode: "HTML"}
+				if retryMarkup != nil { opts.ReplyMarkup = *retryMarkup }
+				_, _, _ = editMessageTextWithContext(ctx, bot, report, opts)
 			} else if reportChatID != 0 {
-				_, _ = bot.SendMessageWithContext(ctx, reportChatID, report, &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				opts := &gotgbot.SendMessageOpts{ParseMode: "HTML"}
+				if retryMarkup != nil { opts.ReplyMarkup = retryMarkup }
+				_, _ = bot.SendMessageWithContext(ctx, reportChatID, report, opts)
 			}
 
 			_, _ = db.Collection("broadcast_drafts").DeleteOne(ctx, bson.M{"_id": job["draft_id"]})
-			_, _ = db.Collection("broadcast_recipients").DeleteMany(ctx, bson.M{"job_id": jobID})
-			_, _ = db.Collection("broadcast_jobs").DeleteOne(ctx, bson.M{"_id": jobID})
+			if counts["failed"] > 0 {
+				_, _ = db.Collection("broadcast_recipients").DeleteMany(ctx, bson.M{"job_id": jobID, "status": bson.M{"$ne": "failed"}})
+				_, _ = db.Collection("broadcast_jobs").UpdateOne(ctx, bson.M{"_id": jobID},
+					bson.M{"$set": bson.M{"status": "retryable", "previous_counts": combined, "failed_count": counts["failed"], "last_reported_at": time.Now().UTC()}})
+			} else {
+				_, _ = db.Collection("broadcast_recipients").DeleteMany(ctx, bson.M{"job_id": jobID})
+				_, _ = db.Collection("broadcast_jobs").DeleteOne(ctx, bson.M{"_id": jobID})
+			}
 			continue
 		}
 
