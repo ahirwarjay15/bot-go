@@ -87,7 +87,7 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 }
 
 // RunPollingWithLease acquires sole MongoDB polling ownership and runs gotgbot Updater safely.
-func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string) error {
+func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string, onStarted ...func()) error {
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
 	for {
 		ok, err := claimPollingLease(ctx, db, owner)
@@ -132,6 +132,9 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		return err
 	}
 	defer func() { _ = updater.Stop() }()
+	if len(onStarted) > 0 && onStarted[0] != nil {
+		onStarted[0]()
+	}
 
 	renewCtx, cancelRenew := context.WithCancel(ctx)
 	defer cancelRenew()
