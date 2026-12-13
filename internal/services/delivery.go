@@ -720,14 +720,13 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 	)
 
 	pipeline := mongo.Pipeline{
-		{{Key: "$match", Value: bson.M{
-			"operationType":       bson.M{"$in": bson.A{"insert", "update", "replace"}},
-			"fullDocument.status": "pending",
-		}}},
+		{{Key: "$match", Value: bson.M{"$or": bson.A{
+			bson.M{"operationType": "insert", "fullDocument.status": "pending"},
+			bson.M{"operationType": "replace", "fullDocument.status": "pending"},
+			bson.M{"operationType": "update", "updateDescription.updatedFields.status": "pending"},
+		}}}},
 	}
-	streamOpts := options.ChangeStream().
-		SetFullDocument(options.UpdateLookup).
-		SetMaxAwaitTime(10 * time.Minute)
+	streamOpts := options.ChangeStream().SetMaxAwaitTime(10 * time.Minute)
 	stream, err := db.Collection("tasks").Watch(ctx, pipeline, streamOpts)
 	if err != nil {
 		return fmt.Errorf("delivery task change stream startup failed: %w", err)
