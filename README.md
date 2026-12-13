@@ -1,1 +1,286 @@
-please Fill The Readme Chat GPT After Checking The Whole Repository Please add all the Details Properly in this Readme File
+# Telegram File Bot (Go)
+
+A Telegram file-delivery bot written in Go. It stores references to source-channel messages in MongoDB and delivers those messages to users through Telegram deep links. The repository is the Go implementation; the executable entry point is `cmd/bot`.
+
+## Contents
+
+- [Features](#features)
+- [How file delivery works](#how-file-delivery-works)
+- [Requirements](#requirements)
+- [Configuration](#configuration)
+- [Run locally](#run-locally)
+- [Docker](#docker)
+- [Deploy on Render](#deploy-on-render)
+- [Deploy with systemd](#deploy-with-systemd)
+- [Telegram commands](#telegram-commands)
+- [Permissions and setup](#permissions-and-setup)
+- [Database and background processing](#database-and-background-processing)
+- [Health check and logging](#health-check-and-logging)
+- [Tests and CI](#tests-and-ci)
+- [Repository layout](#repository-layout)
+- [Troubleshooting](#troubleshooting)
+
+## Features
+
+- **Deep-link file delivery:** generates Telegram `/start` links for saved source messages.
+- **Single-file links:** create a link from a source message using `/file`.
+- **Batch links:** collect multiple source messages and create one batch link using `/batch`.
+- **Anime episode link workflow:** create individual episode links through `/anime`.
+- **Force-subscription gate:** optionally require users to join configured channels before a file is delivered. The bot supports channel verification, join-request handling, and repair/check actions.
+- **Auto-delete:** optionally schedule delivered messages for deletion after a configured interval.
+- **After-delete response:** optionally send a configured follow-up message/button after the delivery messages are deleted.
+- **Custom buttons and captions:** configure start/invalid messages, media, buttons, and related presentation settings through the settings interface.
+- **Broadcasts:** queue a message for registered active users, with a confirmation step and a delivery report. Owners can use `/pbroadcast` to request pinning of the broadcast copy.
+- **Moderator administration:** manage moderators, ban/unban users, view statistics, and export database/file records.
+- **URL shortener integration:** configure an HTTP(S) shortener endpoint and API token through `/setshortener`.
+- **Resilient background work:** supervised delivery and broadcast workers, interrupted-task recovery, and a MongoDB-backed polling lease.
+- **Operational endpoint:** exposes an HTTP health endpoint for hosting platforms such as Render.
+
+## How file delivery works
+
+1. The bot is given source-channel message(s) through the file, batch, or anime workflow.
+2. It stores the source chat/message references and generates a compact deep-link payload.
+3. A user opens the resulting `https://t.me/<bot-username>?start=<payload>` link.
+4. The bot validates the payload and, when force subscription is enabled, checks the required channel memberships.
+5. The bot copies the saved source message(s) to the requesting user. Saved reply markup/buttons are retained where available.
+6. If Auto Delete is enabled, the bot records a delivery task and schedules the delivered message(s) for deletion. The configured notice and optional after-delete response are applied by the delivery worker.
+
+The bot copies source messages; it does not require the user to receive a publicly accessible direct file URL. The bot must be able to access the source chat and its messages.
+
+## Requirements
+
+- Go **1.25** (the module declares Go 1.25.0).
+- A Telegram bot token from [@BotFather](https://t.me/BotFather).
+- A MongoDB deployment and database. The broadcast worker uses MongoDB change streams, so the deployment must support change streams (for example, a replica set or sharded cluster; MongoDB Atlas clusters support this).
+- Access to the Telegram source channel(s) used by the bot.
+- Network access from the bot host to Telegram and MongoDB.
+
+## Configuration
+
+Create a local `.env` file from the example:
+
+```sh
+cp .env.example .env
+```
+
+Set the following variables:
+
+| Variable | Required | Description |
+|---|---:|---|
+| `BOT_TOKEN` | Yes | Telegram bot token. |
+| `MONGODB_URI` | Yes | MongoDB connection URI. |
+| `MONGODB_DB_NAME` | Yes | Database name used by this bot. |
+| `OWNER_ID` | Yes* | One or more positive Telegram user IDs, comma-separated. |
+| `OWNER_IDS` | Yes* | Alternative comma-separated owner ID list. |
+| `OWNER_ID_2`, `OWNER_ID_3`, … | No | Additional owner IDs; numbered entries are read in numeric order. |
+| `SOURCE_CHANNEL_ID` | No | Default source channel ID for legacy/compact file records that do not contain their own source chat ID. |
+| `DB_CHANNEL_ID` | No | Legacy alias used when `SOURCE_CHANNEL_ID` is not set. |
+| `FORCE_JOIN_CHANNELS` | No | Comma-separated channel usernames/references used as the default force-join list. |
+| `LOG_LEVEL` | No | Log verbosity: `DEBUG`, `INFO` (default), `WARN`, or `ERROR`. |
+| `PORT` | No | HTTP listener port for health checks; defaults to `10000`. |
+
+`OWNER_ID` and `OWNER_IDS` can both be supplied; their IDs are combined and de-duplicated. At least one owner ID is required. Environment variable names are read case-insensitively.
+
+`SOURCE_CHANNEL_ID` takes precedence over the legacy `DB_CHANNEL_ID` alias. The source channel ID is not needed for records that already store their source chat ID.
+
+`DEEPLINK_CHANNEL` appears in the example environment file for compatibility/reference, but it is not currently read by the Go configuration loader. Do not rely on it to configure a Go bot feature.
+
+Never commit a real `.env` file or expose bot tokens, MongoDB credentials, or shortener API tokens.
+
+## Run locally
+
+Download dependencies and run the bot:
+
+```sh
+go mod download
+go run ./cmd/bot
+```
+
+Build a binary:
+
+```sh
+go build -o bin/bot ./cmd/bot
+./bin/bot
+```
+
+The process loads `.env` when present, then reads process environment variables. Startup requires valid bot and MongoDB configuration. The bot waits and retries if MongoDB is temporarily unavailable.
+
+## Docker
+
+Build the image from the repository root:
+
+```sh
+docker build -t telegram-file-bot .
+```
+
+Run it with environment variables supplied by your deployment environment:
+
+```sh
+docker run --rm \
+  -e BOT_TOKEN='your-bot-token' \
+  -e OWNER_ID='123456789' \
+  -e MONGODB_URI='mongodb+srv://...' \
+  -e MONGODB_DB_NAME='telegram_file_bot' \
+  -e PORT='10000' \
+  -p 10000:10000 \
+  telegram-file-bot
+```
+
+The Dockerfile builds a static Linux binary in a Go 1.25 Alpine build stage and runs it in a minimal Alpine runtime as a non-root user. The container exposes port 10000.
+
+## Deploy on Render
+
+Create a **Web Service** connected to this repository and use the following settings:
+
+| Setting | Value |
+|---|---|
+| Runtime | Go |
+| Branch | `main` (or the branch you intend to deploy) |
+| Build command | `go build -o bin/bot ./cmd/bot` |
+| Start command | `./bin/bot` |
+| Health check path | `/health` |
+
+Add the required environment variables from the [Configuration](#configuration) section in the Render service settings. Render supplies `PORT`; the application listens on that port (and defaults to 10000 when it is absent).
+
+The service starts its HTTP health server, connects to MongoDB, registers Telegram commands, starts background workers, and then starts Telegram long polling. The health endpoint reports `starting` until the bot has completed its startup initialization and reports `ok` once it is ready.
+
+## Deploy with systemd
+
+An example unit is provided at `deploy/file-bot.service.example`. Copy it to `/etc/systemd/system/file-bot.service` and edit the user, working directory, and executable path to match the host. Ensure the service environment contains the required variables (or provide a readable `.env` in the working directory).
+
+Example commands after adapting the unit:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now file-bot
+sudo systemctl status file-bot
+sudo journalctl -u file-bot -f
+```
+
+## Telegram commands
+
+The public command menu exposes `/start`. Owners and moderators receive additional commands according to their role.
+
+### User
+
+| Command | Description |
+|---|---|
+| `/start` | Start the bot or open a file/batch deep link. |
+
+### Owner and moderator
+
+| Command | Description |
+|---|---|
+| `/settings`, `/commands` | Open the interactive settings and command panel. |
+| `/file` | Start creating a file link from source messages. |
+| `/anime` | Start the anime episode-link workflow. |
+| `/batch` | Start collecting messages for a batch link. |
+| `/shortener` | Shorten a URL using the configured provider. |
+| `/stats` | View bot statistics. |
+| `/broadcast` | Broadcast the message being replied to; requires confirmation. |
+| `/ban <telegram-user-id>` | Ban a user. |
+| `/unban <telegram-user-id>` | Unban a user. |
+| `/cancel` | Cancel the current interactive operation. |
+| `/setstart <text>` | Set the start message. |
+| `/setstarttext <text>` | Set the start message text. |
+| `/setinvalid <text>` | Set the invalid-post message. |
+| `/setinvalidtext <text>` | Set the invalid-post text. |
+| `/setautodelete on\|off` | Enable or disable Auto Delete. |
+| `/setautodeletemin <minutes>` | Set the Auto Delete interval. |
+| `/setnotice <text>` | Set the Auto Delete notice. |
+| `/setafterdelete on\|off` | Enable or disable the after-delete response. |
+| `/setafterdeletetext <text>` | Set the after-delete response text. |
+| `/setafterdeletebutton <text>` | Set the after-delete button text. |
+| `/setshortener <api-url> <api-token>` | Validate and configure the shortener provider. |
+
+### Owner only
+
+| Command | Description |
+|---|---|
+| `/pbroadcast` | Broadcast the replied-to message and request pinning of each delivered copy. |
+| `/addmod <telegram-user-id>` | Add a moderator. |
+| `/delmod <telegram-user-id>` | Remove a moderator. |
+| `/export` | Export database collections. |
+| `/exportfiles` | Export file records. |
+
+**Broadcast usage:** send or select the message to distribute, reply to it with `/broadcast` (or `/pbroadcast` as an owner), review the recipient count, and confirm using the inline confirmation buttons. Only one pending/active broadcast draft per administrator is allowed.
+
+**Auto Delete intervals:** `2`, `5`, `10`, `15`, `30`, `60`, `180`, `360`, `720`, or `1440` minutes. After Delete can only be enabled while Auto Delete is enabled. The settings panel also exposes additional presentation and force-join configuration.
+
+## Permissions and setup
+
+- Add the bot to each source channel and grant the access needed to read/copy source messages. For channel operations such as managing join requests or creating/reusing invite links, grant the relevant administrator permissions.
+- Configure the default source channel using `SOURCE_CHANNEL_ID` only when needed for older/compact records without a stored source chat ID.
+- Configure required force-join channels through `FORCE_JOIN_CHANNELS` or the settings interface. The bot needs enough channel access to verify membership and handle join requests.
+- Add owner Telegram numeric IDs to the environment. Owners can manage moderators; moderators can use operational commands but do not receive owner-only commands.
+- Users are registered as active users when they interact with the bot through `/start`. Broadcast recipients are drawn from the bot's active-user records.
+
+## Database and background processing
+
+The bot uses the MongoDB database selected by `MONGODB_DB_NAME`. It creates/maintains indexes and migrates user storage during startup. Main collections used by the implementation include:
+
+- `users` and `banned_users` — user records and ban state.
+- `files` — saved file/source-message records.
+- `settings` and `moderators` — bot configuration and moderator records.
+- `tasks` and `delivery_requests` — scheduled delivery/deletion work and request idempotency.
+- `broadcast_drafts`, `broadcast_jobs`, and `broadcast_recipients` — queued broadcast state and per-recipient delivery status.
+- `force_join_links` and pending join-request records — force-join link and request state.
+
+Background workers handle scheduled delivery/deletion tasks, queued broadcasts, and daily database retention cleanup. Worker panics/exits are supervised and restarted. Daily cleanup is scheduled for 04:00 Asia/Kolkata and removes completed transient records, old broadcast drafts, and expired pending join requests.
+
+Telegram polling uses a MongoDB lease so that only the process holding the active lease polls updates for the configured database. Run one intended production bot instance per bot/database deployment; additional instances share the lease rather than independently polling the same bot updates.
+
+## Health check and logging
+
+The HTTP server listens on `0.0.0.0:$PORT` (default `10000`) and responds on both `/` and `/health`.
+
+- Before startup is complete: HTTP `503` with status `starting`.
+- After initialization: HTTP `200` with status `ok`.
+
+Logs are written to standard output using Go's structured `slog` logger. Set `LOG_LEVEL=DEBUG`, `INFO`, `WARN`, or `ERROR` to change verbosity.
+
+## Tests and CI
+
+Run all Go tests and static analysis locally:
+
+```sh
+go test ./... -count=1
+go vet ./...
+go build ./...
+```
+
+GitHub Actions workflows in `.github/workflows/` run build, vet, tests, and module tidy/checksum maintenance on the configured events. See the Actions tab for the latest run results.
+
+## Repository layout
+
+```text
+.
+├── cmd/
+│   └── bot/                 # Application entry point and dispatcher
+├── internal/
+│   ├── config/              # Environment loading and validation
+│   ├── database/            # MongoDB connection, repositories, migrations
+│   ├── fsm/                 # In-memory conversation state
+│   ├── handlers/            # Telegram commands, callbacks, and workflows
+│   └── services/            # Delivery, Telegram helpers, permissions, workers
+├── deploy/                  # Example systemd unit
+├── .github/workflows/       # Build, test, and Go module workflows
+├── Dockerfile
+├── .env.example
+├── go.mod
+└── go.sum
+```
+
+## Troubleshooting
+
+- **Configuration error at startup:** check that `BOT_TOKEN`, `MONGODB_URI`, `MONGODB_DB_NAME`, and at least one owner ID are set.
+- **MongoDB connection keeps retrying:** verify the URI, network access/IP allow-list, credentials, database availability, and TLS settings. The broadcast worker also requires MongoDB change-stream support.
+- **A file link is invalid or expired:** confirm that the record exists in the configured database and that the full deep-link payload was copied.
+- **The bot cannot copy a source message:** verify that the bot can access the source chat/message and that the source message still exists.
+- **Force-join verification or join requests fail:** verify the configured channel references and grant the bot the necessary channel permissions.
+- **Broadcast does not start or finish:** check MongoDB change-stream availability, the broadcast worker logs, the active-user count, and the per-recipient delivery report.
+- **Health check returns 503:** the process is still starting or has not completed initialization; inspect service logs for configuration or MongoDB errors.
+
+---
+
+For deployment-specific settings, keep the environment values in your hosting provider or secret manager rather than committing credentials to this repository.
