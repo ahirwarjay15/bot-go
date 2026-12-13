@@ -178,6 +178,7 @@ func (d *Database) Connect(ctx context.Context) error {
 	}
 	if _, err := d.DB.Collection("tasks").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "deadline", Value: 1}}},
+		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "exhausted_at", Value: 1}}},
 		{Keys: bson.D{{Key: "request_key", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)},
 	}); err != nil {
 		return cleanupOnFail(err)
