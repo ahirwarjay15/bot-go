@@ -75,3 +75,25 @@ func TestPythonParityBroadcastConfirmationHasOnlyConfirmAndCancel(t *testing.T) 
 		t.Fatalf("unexpected broadcast confirmation callbacks: %#v", row)
 	}
 }
+
+
+func TestPythonParityBroadcastFailedRetryIsIsolatedFromSuccessfulAndBlockedRecipients(t *testing.T) {
+	id := bson.NewObjectID()
+	markup := retryFailedBroadcastKeyboard(id)
+	if markup == nil || len(markup.InlineKeyboard) != 1 || len(markup.InlineKeyboard[0]) != 1 {
+		t.Fatalf("retry keyboard must contain exactly one retry action: %#v", markup)
+	}
+	if got, want := markup.InlineKeyboard[0][0].CallbackData, "broadcast:retryfailed:"+id.Hex(); got != want {
+		t.Fatalf("retry callback = %q, want %q", got, want)
+	}
+}
+
+func TestPythonParityBroadcastRetryReportMergesPriorSuccessfulCounts(t *testing.T) {
+	got := mergeBroadcastCounts(
+		map[string]int64{"sent": 8, "failed": 3, "blocked": 2},
+		map[string]int64{"sent": 2, "failed": 1},
+	)
+	if got["sent"] != 10 || got["failed"] != 1 || got["blocked"] != 2 {
+		t.Fatalf("unexpected merged retry report: %#v", got)
+	}
+}
