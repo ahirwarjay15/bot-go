@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	AnimeLinksChatID    int64 = -1005822555597
-	StateAnimeWaiting         = "AnimeStates:waiting_for_message"
-	StateAnimeCollecting      = "AnimeStates:collecting"
-	StateAnimeGenerating      = "AnimeStates:generating"
+	AnimeLinksChatID     int64 = -1005822555597
+	StateAnimeWaiting          = "AnimeStates:waiting_for_message"
+	StateAnimeCollecting       = "AnimeStates:collecting"
+	StateAnimeGenerating       = "AnimeStates:generating"
 
 	animePanelText = "<i>Send more anime episode files/messages. When you're done, generate " +
 		"individual links below. Each link will contain exactly one file.\n" +
@@ -63,8 +63,8 @@ var (
 func animePanelKeyboard() *gotgbot.InlineKeyboardMarkup {
 	return &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-			{{Text: "GENERATE LINKS", CallbackData: "anime:generate"}},
-			{{Text: "BACK", CallbackData: "anime:back"}},
+			{{Text: UnicodeButtons("GENERATE LINKS"), CallbackData: "anime:generate"}},
+			{{Text: UnicodeButtons("❮❮ BACK"), CallbackData: "anime:back"}},
 		},
 	}
 }
@@ -192,6 +192,13 @@ func scheduleAnimePanel(b *gotgbot.Bot, userID int64, store *fsm.MemoryStorage) 
 		oldChat, _ := database.ToInt64(data["panel_chat_id"])
 		oldMid, _ := database.ToInt64(data["panel_message_id"])
 
+		panelText = FormatSettingsPage("ANIME LINKS\n" + panelText)
+		if oldChat == dmChatID && oldMid > 0 {
+			if mid := RefreshSettingsPanel(b, dmChatID, oldMid, panelText, animePanelKeyboard()); mid > 0 {
+				store.UpdateData(userID, userID, map[string]any{"panel_message_id": mid})
+			}
+			return
+		}
 		panel, err := animeRetryStep("send DM collection panel", func() (*gotgbot.Message, error) {
 			return animeSendMessage(b, dmChatID, panelText, &gotgbot.SendMessageOpts{
 				ParseMode:   "HTML",
@@ -218,8 +225,7 @@ func HandleAnimeCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	if msg == nil || msg.From == nil || msg.Chat.Type != "private" {
 		return nil
 	}
-	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	if settings.SourceChannelID == nil {
@@ -289,6 +295,11 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 	if q == nil {
 		return nil
 	}
+	if !services.IsOwner(q.From.Id, settings) || !currentCollectionPanel(q, store) {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "This panel is no longer available.", ShowAlert: true})
+		return nil
+	}
+
 	userID := q.From.Id
 	var qMsg *gotgbot.Message
 	if q.Message != nil {
@@ -343,7 +354,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 }
 
 func pauseAnimeGeneration(b *gotgbot.Bot, store *fsm.MemoryStorage, userID, dmChatID int64, itemIndex int, err error) {
-	details := fmt.Sprintf("%T: %v", err, err)
+	details := fmt.Sprintf("%T", err)
 	store.UpdateData(userID, userID, map[string]any{
 		"generation_running":    false,
 		"generation_pending":    true,
@@ -353,14 +364,14 @@ func pauseAnimeGeneration(b *gotgbot.Bot, store *fsm.MemoryStorage, userID, dmCh
 	if len(details) > 3000 {
 		details = details[:3000] + "..."
 	}
-	text := fmt.Sprintf("Anime link generation failed\nItem: %d\nExact error: %s\n\nPress Retry to continue from the exact step where processing stopped.", itemIndex+1, details)
+	text := fmt.Sprintf("ANIME LINK GENERATION FAILED\nItem: %d\nError type: %s\n\nPress Retry to continue from the exact step where processing stopped.", itemIndex+1, details)
 	kb := &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
-			{Text: "RETRY", CallbackData: "anime:retry"},
+			{Text: UnicodeButtons("RETRY"), CallbackData: "anime:retry"},
 		}},
 	}
 	prompt, pErr := animeRetryStep("send DM retry prompt", func() (*gotgbot.Message, error) {
-		return animeSendMessage(b, dmChatID, text, &gotgbot.SendMessageOpts{ReplyMarkup: kb})
+		return animeSendMessage(b, dmChatID, FormatSettingsPage(text), &gotgbot.SendMessageOpts{ReplyMarkup: kb, ParseMode: "HTML"})
 	})
 	if pErr == nil && prompt != nil {
 		store.UpdateData(userID, userID, map[string]any{"retry_prompt_id": prompt.MessageId})
@@ -522,7 +533,7 @@ func shouldReceiveAnimeMessage(msg *gotgbot.Message, state string, sessionChatID
 
 func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, store *fsm.MemoryStorage) bool {
 	msg := ctx.EffectiveMessage
-	if msg == nil || msg.From == nil || msg.Chat.Type != "private" {
+	if msg == nil || msg.From == nil || !services.IsOwner(msg.From.Id, settings) || msg.Chat.Type != "private" {
 		return false
 	}
 	userID := msg.From.Id

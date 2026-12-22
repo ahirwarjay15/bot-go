@@ -70,7 +70,7 @@ func FormatBroadcastReport(counts map[string]int64) string {
 		total += v
 	}
 	return fmt.Sprintf(
-		"<i>BROADCAST REPORT\nRecipients processed: %d\n"+
+		"<b><u>BROADCAST REPORT</u></b>\n\n<i>Recipients processed: %d\n"+
 			"Sent successfully: %d\n"+
 			"Failed: %d\n"+
 			"Blocked/unreachable in this broadcast: %d\n"+
@@ -144,7 +144,7 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	if msg.ReplyToMessage == nil {
@@ -204,7 +204,7 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	if pinAfterSend {
 		action = "broadcast and pin"
 	}
-	text := fmt.Sprintf("<i>BROADCAST CONFIRMATION\nReview the message before sending it to users.\nAction: %s\nRecipients: %d</i>", action, recipients)
+	text := fmt.Sprintf("<b><u>BROADCAST CONFIRMATION</u></b>\n\n<i>Review the message before sending it to users.\nAction: %s\nRecipients: %d</i>", action, recipients)
 	_, _ = b.SendMessage(msg.Chat.Id, text, &gotgbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: BroadcastConfirmationKeyboard(draftKey),
@@ -239,7 +239,7 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, q.From.Id, settings); !isMod {
+	if !services.IsOwner(q.From.Id, settings) {
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Not authorized.", ShowAlert: true})
 		return nil
 	}
@@ -251,6 +251,10 @@ func HandleBroadcastCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	}
 	if len(parts) > 2 {
 		draftKey = parts[2]
+	}
+	if len(parts) != 3 || draftKey == "" || (action != "yes" && action != "no" && action != "back" && action != "retryfailed") {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Invalid broadcast action.", ShowAlert: true})
+		return nil
 	}
 	adminID := q.From.Id
 	var qMsg *gotgbot.Message
@@ -669,7 +673,9 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			previous := make(map[string]int64)
 			if raw, ok := database.AsMap(job["previous_counts"]); ok {
 				for key, value := range raw {
-					if count, valid := database.ToInt64(value); valid { previous[key] = count }
+					if count, valid := database.ToInt64(value); valid {
+						previous[key] = count
+					}
 				}
 			}
 			combined := mergeBroadcastCounts(previous, counts)
@@ -677,14 +683,20 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			reportChatID, _ := database.ToInt64(job["report_chat_id"])
 			reportMsgID, hasMsgID := database.ToInt64(job["report_message_id"])
 			var retryMarkup *gotgbot.InlineKeyboardMarkup
-			if counts["failed"] > 0 { retryMarkup = retryFailedBroadcastKeyboard(jobID) }
+			if counts["failed"] > 0 {
+				retryMarkup = retryFailedBroadcastKeyboard(jobID)
+			}
 			if hasMsgID && reportMsgID > 0 {
 				opts := &gotgbot.EditMessageTextOpts{ChatId: reportChatID, MessageId: reportMsgID, ParseMode: "HTML"}
-				if retryMarkup != nil { opts.ReplyMarkup = *retryMarkup }
+				if retryMarkup != nil {
+					opts.ReplyMarkup = *retryMarkup
+				}
 				_, _, _ = editMessageTextWithContext(ctx, bot, report, opts)
 			} else if reportChatID != 0 {
 				opts := &gotgbot.SendMessageOpts{ParseMode: "HTML"}
-				if retryMarkup != nil { opts.ReplyMarkup = retryMarkup }
+				if retryMarkup != nil {
+					opts.ReplyMarkup = retryMarkup
+				}
 				_, _ = bot.SendMessageWithContext(ctx, reportChatID, report, opts)
 			}
 

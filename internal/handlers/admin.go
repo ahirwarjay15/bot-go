@@ -42,7 +42,7 @@ func HandleBanUser(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, 
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	uid, ok := parsePositiveIDArg(msg.Text)
@@ -56,12 +56,15 @@ func HandleBanUser(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, 
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>Owners and moderators cannot be banned.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	changed, _ := database.SetUserBanned(bg, db.DB, uid, true)
+	changed, err := database.SetUserBanned(bg, db.DB, uid, true)
+	if err != nil {
+		return err
+	}
 	if !changed {
 		_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>User <code>%d</code> is already banned.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>User <code>%d</code> has been banned.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>✨ User <code>%d</code> has been banned.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
 
@@ -71,7 +74,7 @@ func HandleUnbanUser(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	uid, ok := parsePositiveIDArg(msg.Text)
@@ -79,12 +82,15 @@ func HandleUnbanUser(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /unban <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	changed, _ := database.SetUserBanned(bg, db.DB, uid, false)
+	changed, err := database.SetUserBanned(bg, db.DB, uid, false)
+	if err != nil {
+		return err
+	}
 	if !changed {
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>That user is not currently banned.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>User <code>%d</code> has been unbanned.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>✨ User <code>%d</code> has been unbanned.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
 
@@ -117,12 +123,15 @@ func HandleAddMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>A maximum of 3 moderators is allowed.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	_, _ = db.DB.Collection("moderators").InsertOne(bg, bson.M{
+	_, err := db.DB.Collection("moderators").InsertOne(bg, bson.M{
 		"user_id":    uid,
 		"first_name": fmt.Sprintf("User %d", uid),
 	})
-	_ = services.SetModeratorCommands(b, uid)
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>User <code>%d</code> was successfully added as a moderator.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	if err != nil {
+		return err
+	}
+	_ = services.SetUserCommands(b, uid)
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>✨ User <code>%d</code> was successfully added as a moderator.</i>", uid), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
 
@@ -153,7 +162,7 @@ func HandleDelMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 	res, _ := db.DB.Collection("moderators").DeleteOne(context.Background(), bson.M{"user_id": uid})
 	if res != nil && res.DeletedCount > 0 {
 		_ = services.SetUserCommands(b, uid)
-		_, _ = b.SendMessage(msg.Chat.Id, "<i>Moderator removed.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		_, _ = b.SendMessage(msg.Chat.Id, "<i>✨ Moderator removed.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	} else {
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>That user is not a moderator.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	}
@@ -171,10 +180,12 @@ func HandleStatsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, BuildStatsText(bg, db.DB), nil)
+	if _, err := b.SendMessage(msg.Chat.Id, BuildStatsText(bg, db.DB), nil); err != nil {
+		return err
+	}
 	_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
 	return nil
 }
@@ -185,7 +196,7 @@ func HandleStatsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, q.From.Id, settings); !isMod {
+	if !services.IsOwner(q.From.Id, settings) {
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Not authorized.", ShowAlert: true})
 		return nil
 	}
@@ -194,7 +205,7 @@ func HandleStatsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 }
 
 func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Settings, db *database.Database, filesOnly bool) error {
-	if msg == nil || msg.From == nil || !services.IsOwner(msg.From.Id, settings) {
+	if msg == nil || msg.From == nil || msg.Chat.Type != "private" || msg.Chat.Id != msg.From.Id || !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	const maxBytes = 25_000_000
@@ -332,6 +343,11 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 			partDocuments++
 			documentCount++
 		}
+		if err := cur.Err(); err != nil {
+			cur.Close(bg)
+			_, _ = b.SendMessage(msg.Chat.Id, "Export interrupted. No incomplete export was sent.", nil)
+			return err
+		}
 		cur.Close(bg)
 		finishCollection()
 	}
@@ -350,7 +366,7 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 			return nil
 		}
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>Database export completed.\nCollections: %d | Documents: %d | Files: %d</i>", len(collectionNames), documentCount, totalParts), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>✨ Database export completed.\nCollections: %d | Documents: %d | Files: %d</i>", len(collectionNames), documentCount, totalParts), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	return nil
 }
 

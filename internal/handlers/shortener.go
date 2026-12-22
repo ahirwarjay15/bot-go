@@ -53,7 +53,7 @@ func shortenAndReply(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Sett
 		return
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return
 	}
 	var cfg bson.M
@@ -88,7 +88,7 @@ func HandleShortenerCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	var cfg bson.M
@@ -150,8 +150,7 @@ func HandleShortenerURLInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		store.Clear(msg.Chat.Id, msg.From.Id)
 		return false
 	}
-	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		store.Clear(msg.Chat.Id, msg.From.Id)
 		return true
 	}

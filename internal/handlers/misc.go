@@ -195,7 +195,7 @@ func HandleInvalidPost(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settin
 	if err != nil || !ok {
 		return nil
 	}
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); isMod {
+	if services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 
@@ -293,7 +293,7 @@ func HandleInvalidAboutBack(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, q.From.Id, settings); isMod {
+	if services.IsOwner(q.From.Id, settings) {
 		return nil
 	}
 	var cfg bson.M

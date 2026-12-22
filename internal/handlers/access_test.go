@@ -1,0 +1,69 @@
+package handlers
+
+import (
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"github.com/ahirwarjay15/bot-go/internal/config"
+	"github.com/ahirwarjay15/bot-go/internal/database"
+	"github.com/ahirwarjay15/bot-go/internal/fsm"
+	"github.com/ahirwarjay15/bot-go/internal/services"
+	"strings"
+	"testing"
+)
+
+func TestAdminCommandsRejectNonOwnerBeforeIO(t *testing.T) {
+	cfg := &config.Settings{OwnerIDs: []int64{71, 72}}
+	if !services.IsOwner(72, cfg) || services.IsOwner(70, cfg) || len(services.UserCommands) != 1 || services.UserCommands[0].Command != "start" {
+		t.Fatal("owner/menu mismatch")
+	}
+	msg := &gotgbot.Message{From: &gotgbot.User{Id: 70}, Chat: gotgbot.Chat{Id: 70, Type: "private"}}
+	c := &ext.Context{EffectiveMessage: msg}
+	for _, fn := range []func(*gotgbot.Bot, *ext.Context, *config.Settings, *database.Database) error{HandleSettingsCommand, HandleBroadcastCommand, HandleBanUser, HandleUnbanUser, HandleAddMod, HandleDelMod, HandleStatsCommand, HandleExportDatabase, HandleExportFiles, HandleSetStart, HandleSetStartText, HandleSetInvalid, HandleSetInvalidText, HandleSetAutoDelete, HandleSetAutoDeleteMin, HandleSetNotice, HandleSetAfterDelete, HandleSetAfterDeleteText, HandleSetAfterDeleteButton, HandleSetShortener} {
+		if err := fn(nil, c, cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := fsm.NewMemoryStorage()
+	for _, fn := range []func(*gotgbot.Bot, *ext.Context, *config.Settings, *database.Database, *fsm.MemoryStorage) error{HandleFileCommand, HandleAnimeCommand, HandleBatchCommand, HandleShortenerCommand} {
+		if err := fn(nil, c, cfg, nil, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []string{StateAnimeWaiting, StateFileCollecting, StateBatchWaitingFirst, StateSettingWaiting, StateShortenerWaitingURL} {
+		store.SetState(70, 70, state)
+		HandleFileMessageInput(nil, c, cfg, store)
+		HandleAnimeMessageInput(nil, c, cfg, store)
+		HandleBatchInput(nil, c, cfg, nil, store)
+		HandleSettingsInput(nil, c, cfg, nil, store)
+		HandleShortenerURLInput(nil, c, cfg, nil, store)
+	}
+}
+func TestStaleCollectionPanel(t *testing.T) {
+	store := fsm.NewMemoryStorage()
+	store.SetState(10, 10, StateFileCollecting)
+	store.UpdateData(10, 10, map[string]any{"panel_message_id": int64(8)})
+	q := &gotgbot.CallbackQuery{From: gotgbot.User{Id: 10}, Data: "file:generate", Message: gotgbot.Message{Chat: gotgbot.Chat{Id: 10}, MessageId: 8}}
+	if !currentCollectionPanel(q, store) {
+		t.Fatal("valid callback rejected")
+	}
+	store.UpdateData(10, 10, map[string]any{"panel_message_id": int64(9)})
+	if currentCollectionPanel(q, store) {
+		t.Fatal("stale callback accepted")
+	}
+}
+func TestOwnerPanelFormatting(t *testing.T) {
+	if got := FormatSettingsPage("settings\n\n\nHelp"); got != "<b><u>SETTINGS</u></b>\n\n<i>Help</i>" {
+		t.Fatal(got)
+	}
+	for _, row := range settingsHomeKB().InlineKeyboard {
+		for _, b := range row {
+			if strings.HasPrefix(b.Text, "❮❮") {
+				t.Fatal("unexpected back")
+			}
+		}
+	}
+	buttons := SettingsKB([][]kbButton{{{"ADD", "settings:add"}, {"BACK", "settings:home"}}}).InlineKeyboard[0]
+	if !strings.HasPrefix(buttons[0].Text, "✚ ") || !strings.HasPrefix(buttons[1].Text, "❮❮ ") {
+		t.Fatal(buttons)
+	}
+}

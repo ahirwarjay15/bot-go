@@ -159,7 +159,7 @@ sudo journalctl -u file-bot -f
 
 ## Telegram commands
 
-The public command menu exposes `/start`. Owners and moderators receive additional commands according to their role.
+The public command menu exposes `/start`. Only configured owners receive administrative commands. Moderator records do not authorize commands, callbacks, inputs or Force Subscribe exemptions.
 
 ### User
 
@@ -167,7 +167,7 @@ The public command menu exposes `/start`. Owners and moderators receive addition
 |---|---|
 | `/start` | Start the bot or open a file/batch deep link. |
 
-### Owner and moderator
+### Owner commands
 
 | Command | Description |
 |---|---|
@@ -212,7 +212,7 @@ The public command menu exposes `/start`. Owners and moderators receive addition
 - Add the bot to each source channel and grant the access needed to read/copy source messages. For channel operations such as managing join requests or creating/reusing invite links, grant the relevant administrator permissions.
 - Configure the default source channel using `SOURCE_CHANNEL_ID` only when needed for older/compact records without a stored source chat ID.
 - Configure required force-join channels through `FORCE_JOIN_CHANNELS` or the settings interface. The bot needs enough channel access to verify membership and handle join requests.
-- Add owner Telegram numeric IDs to the environment. Owners can manage moderators; moderators can use operational commands but do not receive owner-only commands.
+- Add owner Telegram numeric IDs to the environment. Owners can manage moderator records. Exports require a private owner chat.
 - Users are registered as active users when they interact with the bot through `/start`. Broadcast recipients are drawn from the bot's active-user records.
 
 ## Database and background processing

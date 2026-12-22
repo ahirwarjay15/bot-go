@@ -53,7 +53,7 @@ func HandleButtonSettingsReplyKeyboard(b *gotgbot.Bot, ctx *ext.Context, setting
 		return false
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return false
 	}
 	value := strings.TrimSpace(msg.Text)
@@ -182,7 +182,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 	}
 
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, userID, settings); !isMod {
+	if !services.IsOwner(userID, settings) {
 		return true
 	}
 	value := strings.TrimSpace(msg.Text)
@@ -1007,13 +1007,19 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return true
 
 	case "shortener_token":
+		if msg.Chat.Type != "private" {
+			return true
+		}
 		prev := store.GetData(chatID, userID)
 		sURL, _ := prev["shortener_url"].(string)
 		if _, err := services.ShortenURL(bg, sURL, value, "https://example.com"); err != nil {
 			TrackedAnswer(b, store, chatID, userID, ShortenerValidationError(err, value), "", nil)
 			return true
 		}
-		_ = PatchSetting(bg, db.DB, "shortener", bson.M{"enabled": true, "url": sURL, "token": value}, nil)
+		if err := PatchSetting(bg, db.DB, "shortener", bson.M{"enabled": true, "url": sURL, "token": value}, nil); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save shortener settings.", nil)
+			return true
+		}
 		host := sURL
 		if p, err := url.Parse(sURL); err == nil && p.Host != "" {
 			host = p.Host
@@ -1047,7 +1053,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 		name := fmt.Sprintf("User %d", uid)
-		_, _ = db.DB.Collection("moderators").InsertOne(bg, bson.M{"user_id": uid, "first_name": name})
+		if _, err := db.DB.Collection("moderators").InsertOne(bg, bson.M{"user_id": uid, "first_name": name}); err != nil {
+			TrackedAnswer(b, store, chatID, userID, "Could not save moderator.", "", nil)
+			return true
+		}
 		TrackedAnswer(b, store, chatID, userID, fmt.Sprintf("✨ Successfully added %s as moderator.", name), "", nil)
 
 	default:
@@ -1089,7 +1098,7 @@ func HandleSetStart(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings,
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1109,7 +1118,7 @@ func HandleSetStartText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1128,7 +1137,7 @@ func HandleSetInvalid(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1148,7 +1157,7 @@ func HandleSetInvalidText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1167,7 +1176,7 @@ func HandleSetAutoDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1196,7 +1205,7 @@ func HandleSetAutoDeleteMin(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	parts := strings.Fields(msg.Text)
@@ -1228,7 +1237,7 @@ func HandleSetNotice(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1247,7 +1256,7 @@ func HandleSetAfterDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1275,7 +1284,7 @@ func HandleSetAfterDeleteText(b *gotgbot.Bot, ctx *ext.Context, settings *config
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1294,7 +1303,7 @@ func HandleSetAfterDeleteButton(b *gotgbot.Bot, ctx *ext.Context, settings *conf
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	arg, ok := splitCommandArg(msg.Text)
@@ -1317,7 +1326,7 @@ func HandleSetShortener(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if msg.Chat.Type != "private" || !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	parts := strings.Fields(msg.Text)
@@ -1336,7 +1345,10 @@ func HandleSetShortener(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		_, _ = b.SendMessage(msg.Chat.Id, ShortenerValidationError(sErr, apiToken), nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "shortener", bson.M{"enabled": true, "url": apiURL, "token": apiToken}, nil)
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("Shortener provider configured: %s. API token is stored privately.", parsed.Host), nil)
+	if err := PatchSetting(bg, db.DB, "shortener", bson.M{"enabled": true, "url": apiURL, "token": apiToken}, nil); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save shortener settings.", nil)
+		return nil
+	}
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("✨ Shortener provider configured: %s. API token is stored privately.", parsed.Host), nil)
 	return nil
 }

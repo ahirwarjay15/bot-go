@@ -18,25 +18,25 @@ import (
 )
 
 const (
-	MaxCollectionFiles     = 50
-	StateFileWaiting       = "FileStates:waiting_for_message"
-	StateFileCollecting    = "FileStates:collecting"
-	filePanelBaseText      = "<i>Send more files to create your collection. When you're done, generate your link below.\nYou can also tap BACK to cancel this process.</i>"
+	MaxCollectionFiles  = 50
+	StateFileWaiting    = "FileStates:waiting_for_message"
+	StateFileCollecting = "FileStates:collecting"
+	filePanelBaseText   = "<i>Send more files to create your collection. When you're done, generate your link below.\nYou can also tap BACK to cancel this process.</i>"
 )
 
 type collectedFileItem struct {
-	SourceMessageID     int64
-	FromStorageChannel  bool
-	OriginalChatID      int64
-	OriginalMessageID   int64
-	Buttons             [][]string
+	SourceMessageID    int64
+	FromStorageChannel bool
+	OriginalChatID     int64
+	OriginalMessageID  int64
+	Buttons            [][]string
 }
 
 func filePanelKeyboard() *gotgbot.InlineKeyboardMarkup {
 	return &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-			{{Text: "GENERATE LINK", CallbackData: "file:generate"}},
-			{{Text: "BACK", CallbackData: "file:back"}},
+			{{Text: UnicodeButtons("GENERATE LINK"), CallbackData: "file:generate"}},
+			{{Text: UnicodeButtons("❮❮ BACK"), CallbackData: "file:back"}},
 		},
 	}
 }
@@ -139,6 +139,15 @@ func showFilePanel(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.MemoryStorag
 	}
 	oldChat, _ := database.ToInt64(data["panel_chat_id"])
 	oldMid, _ := database.ToInt64(data["panel_message_id"])
+	text = FormatSettingsPage("FILE LINK\n" + text)
+	if oldChat == msg.Chat.Id && oldMid > 0 {
+		mid := RefreshSettingsPanel(b, oldChat, oldMid, text, filePanelKeyboard())
+		if mid == 0 {
+			return fmt.Errorf("file panel refresh failed")
+		}
+		store.UpdateData(msg.Chat.Id, msg.From.Id, map[string]any{"panel_message_id": mid})
+		return nil
+	}
 	panel, err := b.SendMessage(msg.Chat.Id, text, &gotgbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: filePanelKeyboard(),
@@ -164,8 +173,7 @@ func HandleFileCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settin
 	if msg == nil || msg.From == nil {
 		return nil
 	}
-	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	if settings.SourceChannelID == nil {
@@ -220,11 +228,41 @@ func HandleFileCancel(b *gotgbot.Bot, ctx *ext.Context, store *fsm.MemoryStorage
 	return true
 }
 
+func currentCollectionPanel(q *gotgbot.CallbackQuery, store *fsm.MemoryStorage) bool {
+	if q.Message == nil {
+		return false
+	}
+	msg := MaybeInaccessibleToMessage(q.Message)
+	if msg == nil || msg.MessageId <= 0 {
+		return false
+	}
+	data := store.GetData(msg.Chat.Id, q.From.Id)
+	field := "panel_message_id"
+	if q.Data == "anime:retry" {
+		field = "retry_prompt_id"
+	}
+	id, ok := database.ToInt64(data[field])
+	st := store.GetState(msg.Chat.Id, q.From.Id)
+	if strings.HasPrefix(q.Data, "anime:") {
+		if msg.Chat.Id != q.From.Id || !(st == StateAnimeCollecting || (st == StateAnimeGenerating && q.Data == "anime:retry")) {
+			return false
+		}
+	} else if st != StateFileCollecting {
+		return false
+	}
+	return ok && id == msg.MessageId
+}
+
 func HandleFileCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database, store *fsm.MemoryStorage) error {
 	q := ctx.CallbackQuery
 	if q == nil {
 		return nil
 	}
+	if !services.IsOwner(q.From.Id, settings) || !currentCollectionPanel(q, store) {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "This panel is no longer available.", ShowAlert: true})
+		return nil
+	}
+
 	switch q.Data {
 	case "file:limit":
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
@@ -427,7 +465,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 
 func HandleFileMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, store *fsm.MemoryStorage) bool {
 	msg := ctx.EffectiveMessage
-	if msg == nil || msg.From == nil {
+	if msg == nil || msg.From == nil || !services.IsOwner(msg.From.Id, settings) {
 		return false
 	}
 	st := store.GetState(msg.Chat.Id, msg.From.Id)

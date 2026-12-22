@@ -552,11 +552,7 @@ func RenderShortener(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQue
 	if p, pErr := url.Parse(rawURL); pErr == nil && p.Host != "" {
 		host = p.Host
 	}
-	token, _ := cfg["token"].(string)
 	masked := "••••••"
-	if len(token) > 4 {
-		masked = token[:2] + "••••••" + token[len(token)-2:]
-	}
 	EditSettingsPage(b, q,
 		fmt.Sprintf("LINK SHORTENER\nShortener: %s\nShortener API: %s\nYou can now use /shortener to shorten links.", host, masked),
 		SettingsKB([][]kbButton{
@@ -694,14 +690,14 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	me, _ := services.GetBotIdentity(b)
 	name := botDisplayNameLink(me)
 
 	var previous bson.M
-	hasPrev := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "settings_panel", "owner_id": msg.From.Id}).Decode(&previous) == nil
+	hasPrev := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "settings_panel", "owner_id": msg.From.Id, "chat_id": msg.Chat.Id}).Decode(&previous) == nil
 
 	panel, err := b.SendMessage(msg.Chat.Id,
 		fmt.Sprintf("<b><u>CUSTOMIZE</u></b>\n\n<i>✰ Name: %s</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>", name),
@@ -714,9 +710,9 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 	if err != nil || panel == nil {
 		return nil
 	}
-	_, _ = db.DB.Collection("settings").UpdateOne(
+	_, err = db.DB.Collection("settings").UpdateOne(
 		bg,
-		bson.M{"key": "settings_panel", "owner_id": msg.From.Id},
+		bson.M{"key": "settings_panel", "owner_id": msg.From.Id, "chat_id": msg.Chat.Id},
 		bson.M{"$set": bson.M{
 			"key":        "settings_panel",
 			"owner_id":   msg.From.Id,
@@ -727,6 +723,9 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 		}},
 		options.UpdateOne().SetUpsert(true),
 	)
+	if err != nil {
+		return err
+	}
 	if hasPrev {
 		prevChat, ok1 := database.ToInt64(previous["chat_id"])
 		if !ok1 || prevChat == 0 {

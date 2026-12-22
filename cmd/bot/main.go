@@ -314,7 +314,13 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			return bothandlers.HandleStartCommand(b, ctx, settings, db, store)
 		}
 
+		if msg.From == nil {
+			return nil
+		}
 		if cmd == "cancel" {
+			if !services.IsOwner(msg.From.Id, settings) {
+				return bothandlers.CancelFallback(b, ctx)
+			}
 			if bothandlers.HandleFileCancel(b, ctx, store) {
 				return nil
 			}
@@ -500,13 +506,16 @@ func main() {
 		}
 	}
 
-
 	{
 		store := fsm.NewMemoryStorage()
 		dispatcher := buildDispatcher(settings, db, store)
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
-		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() { pollingReady.Store(true); serviceReady.Store(databaseReady.Load() && pollingReady.Load()); slog.Info("Bot polling is ready") }); err != nil && !errors.Is(err, context.Canceled) {
+		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
+			pollingReady.Store(true)
+			serviceReady.Store(databaseReady.Load() && pollingReady.Load())
+			slog.Info("Bot polling is ready")
+		}); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}
 		pollingReady.Store(false)

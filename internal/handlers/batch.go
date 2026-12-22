@@ -135,8 +135,7 @@ func HandleBatchCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	if msg == nil || msg.From == nil {
 		return nil
 	}
-	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, msg.From.Id, settings); !isMod {
+	if !services.IsOwner(msg.From.Id, settings) {
 		return nil
 	}
 	if settings.SourceChannelID == nil {
@@ -196,7 +195,7 @@ func HandleBatchCancel(b *gotgbot.Bot, ctx *ext.Context, store *fsm.MemoryStorag
 
 func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database, store *fsm.MemoryStorage) bool {
 	msg := ctx.EffectiveMessage
-	if msg == nil || msg.From == nil {
+	if msg == nil || msg.From == nil || !services.IsOwner(msg.From.Id, settings) {
 		return false
 	}
 	st := store.GetState(msg.Chat.Id, msg.From.Id)

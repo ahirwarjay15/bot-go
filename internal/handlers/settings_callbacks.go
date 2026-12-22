@@ -61,7 +61,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 	}
 	bg := context.Background()
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, q.From.Id, settings); !isMod {
+	if !services.IsOwner(q.From.Id, settings) {
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Not authorized.", ShowAlert: true})
 		return nil
 	}
@@ -80,6 +80,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if qMsg != nil {
 			chatID = qMsg.Chat.Id
 		}
+	}
+	if qMsg == nil || !hasCallback(qMsg, q.Data) {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "This panel has expired."})
+		return nil
 	}
 	userID := q.From.Id
 

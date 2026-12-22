@@ -17,7 +17,7 @@ var UserCommands = []gotgbot.BotCommand{
 	{Command: "start", Description: "Start the adventure ✨"},
 }
 
-var ModeratorCommands = []gotgbot.BotCommand{
+var OwnerCommands = []gotgbot.BotCommand{
 	{Command: "start", Description: "Start the adventure ✨"},
 	{Command: "settings", Description: "Open bot settings"},
 	{Command: "file", Description: "Generate a permanent file link"},
@@ -44,21 +44,11 @@ var ModeratorCommands = []gotgbot.BotCommand{
 	{Command: "delmod", Description: "Remove a moderator (owner only)"},
 	{Command: "export", Description: "Export the complete database"},
 	{Command: "exportfiles", Description: "Export file records"},
+	{Command: "pbroadcast", Description: "Broadcast a message and pin it"},
 }
-
-var OwnerCommands = append(append([]gotgbot.BotCommand(nil), ModeratorCommands...),
-	gotgbot.BotCommand{Command: "pbroadcast", Description: "Broadcast a message and pin it"},
-)
 
 func SetUserCommands(bot *gotgbot.Bot, userID int64) error {
 	_, err := bot.SetMyCommands(UserCommands, &gotgbot.SetMyCommandsOpts{
-		Scope: gotgbot.BotCommandScopeChat{ChatId: userID},
-	})
-	return err
-}
-
-func SetModeratorCommands(bot *gotgbot.Bot, userID int64) error {
-	_, err := bot.SetMyCommands(ModeratorCommands, &gotgbot.SetMyCommandsOpts{
 		Scope: gotgbot.BotCommandScopeChat{ChatId: userID},
 	})
 	return err
@@ -105,7 +95,7 @@ func ConfigureBotCommands(ctx context.Context, bot *gotgbot.Bot, settings *confi
 	sort.Slice(modList, func(i, j int) bool { return modList[i] < modList[j] })
 
 	for _, uid := range modList {
-		if err := SetModeratorCommands(bot, uid); err != nil {
+		if err := SetUserCommands(bot, uid); err != nil {
 			slog.Warn("Could not register moderator command menu", "chat_id", uid, "err", err)
 		}
 	}

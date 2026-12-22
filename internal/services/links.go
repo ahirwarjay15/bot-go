@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -37,6 +39,9 @@ var (
 
 func isPublicIP(addr netip.Addr) bool {
 	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.Zone() != "" {
+		return false
+	}
 	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
 		return false
@@ -48,7 +53,7 @@ func isPublicIP(addr netip.Addr) bool {
 		"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
 		"192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
 		"203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
-		"64:ff9b:1::/48", "100::/64", "2001:db8::/32", "2002::/16", "3fff::/20",
+		"64:ff9b::/96", "2001::/32", "64:ff9b:1::/48", "100::/64", "2001:db8::/32", "2002::/16", "3fff::/20",
 	}
 	for _, raw := range blocked {
 		prefix, err := netip.ParsePrefix(raw)
@@ -190,6 +195,30 @@ func extractShortURL(data any, rawText string) (string, error) {
 	return "", errors.New("Provider response did not contain a valid short URL")
 }
 
+// Check the resolved address immediately before connect. A hostname-only
+// check would not protect against DNS changes or local address records.
+func providerAddress(_ string, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil || !isPublicIP(target.Addr()) {
+		return errors.New("unsafe provider destination")
+	}
+	return nil
+}
+
+var providerClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		DialContext:     (&net.Dialer{Timeout: 8 * time.Second, Control: providerAddress}).DialContext,
+		IdleConnTimeout: 90 * time.Second, MaxIdleConns: 16, TLSHandshakeTimeout: 8 * time.Second,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || req.URL.User != nil || !strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.Scheme != via[0].URL.Scheme {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
+
 func fetchShortener(ctx context.Context, client *http.Client, method, endpoint string, params map[string]string, jsonData map[string]any, headers map[string]string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -227,7 +256,7 @@ func fetchShortener(ctx context.Context, client *http.Client, method, endpoint s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", errors.New("Shortener provider request failed")
 	}
 	defer resp.Body.Close()
 
@@ -236,25 +265,18 @@ func fetchShortener(ctx context.Context, client *http.Client, method, endpoint s
 		return "", err
 	}
 	body := string(rawBytes)
-	if resp.StatusCode >= 400 {
-		detail := strings.ReplaceAll(strings.TrimSpace(body), "\n", " ")
-		if len(detail) > 140 {
-			detail = detail[:140]
-		}
-		lower := strings.ToLower(detail)
-		if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-			detail = "HTML/anti-bot response"
-		}
-		if detail == "" {
-			detail = resp.Status
-		}
-		return "", fmt.Errorf("Provider returned HTTP %d: %s", resp.StatusCode, detail)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Provider returned HTTP %d", resp.StatusCode)
 	}
 	var decoded any
 	if err := json.Unmarshal(rawBytes, &decoded); err != nil {
 		decoded = nil
 	}
-	return extractShortURL(decoded, body)
+	result, err := extractShortURL(decoded, body)
+	if err != nil {
+		return "", errors.New("Provider did not return a valid short URL")
+	}
+	return result, nil
 }
 
 func linkCacheKey(domain, token, longURL string) string {
@@ -339,7 +361,7 @@ func ShortenURL(ctx context.Context, baseURL, apiToken, longURL string) (string,
 		return cached, nil
 	}
 
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := providerClient
 	var result string
 
 	switch {
@@ -347,7 +369,7 @@ func ShortenURL(ctx context.Context, baseURL, apiToken, longURL string) (string,
 		result, err = fetchShortener(ctx, client, http.MethodGet, "https://api.shareus.io/easy_api",
 			map[string]string{"key": token, "link": longURL}, nil, nil)
 	case strings.Contains(domain, "ouo.") || host == "ouo.io" || host == "www.ouo.io" || host == "ouo.press" || host == "www.ouo.press":
-		result, err = fetchShortener(ctx, client, http.MethodGet, fmt.Sprintf("https://%s/api/%s", host, token),
+		result, err = fetchShortener(ctx, client, http.MethodGet, fmt.Sprintf("https://%s/api/%s", host, url.PathEscape(token)),
 			map[string]string{"s": longURL}, nil, nil)
 	case strings.Contains(domain, "shorte.st") || strings.Contains(domain, "gestyy"):
 		result, err = fetchShortener(ctx, client, http.MethodPut, "https://api.shorte.st/v1/data/url",
@@ -420,6 +442,9 @@ func ShortenURL(ctx context.Context, baseURL, apiToken, longURL string) (string,
 
 	if err != nil {
 		return "", err
+	}
+	if token != "" && (strings.Contains(result, token) || strings.Contains(result, url.QueryEscape(token)) || strings.Contains(result, url.PathEscape(token))) {
+		return "", errors.New("Provider echoed credentials")
 	}
 	cacheSet(cKey, result)
 	return result, nil

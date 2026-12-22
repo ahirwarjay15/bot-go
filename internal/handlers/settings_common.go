@@ -461,6 +461,12 @@ func SettingsKB(rows [][]kbButton) *gotgbot.InlineKeyboardMarkup {
 			txt := btn.Label
 			if !strings.HasPrefix(btn.Data, "settings:forcejoin_channel:") &&
 				!strings.HasPrefix(btn.Data, "settings:forcejoin_other_item:") {
+				if txt == "BACK" {
+					txt = "❮❮ BACK"
+				}
+				if txt == "ADD" || strings.HasPrefix(txt, "ADD ") {
+					txt = "✚ " + txt
+				}
 				txt = UnicodeButtons(txt)
 			}
 			row = append(row, gotgbot.InlineKeyboardButton{Text: txt, CallbackData: btn.Data})
@@ -484,6 +490,9 @@ func FormatSettingsPage(text string) string {
 	heading = reHeadingTags.ReplaceAllString(heading, "")
 	heading = strings.TrimSpace(strings.ReplaceAll(heading, "_", ""))
 	heading = strings.Join(strings.Fields(heading), " ")
+	if !strings.ContainsAny(heading, "<&") {
+		heading = strings.ToUpper(heading)
+	}
 	for len(lines) > 0 && (strings.TrimSpace(lines[0]) == "" || reDividerOnlyLine.MatchString(lines[0])) {
 		lines = lines[1:]
 	}
@@ -772,7 +781,7 @@ func FinishInputPanel(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.MemorySto
 	data := store.GetData(msg.Chat.Id, msg.From.Id)
 	RemoveInputPrompt(b, data)
 	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
-	TrackedAnswer(b, store, msg.Chat.Id, msg.From.Id, fmt.Sprintf("<b><u>%s</u></b>\n\nYour changes have been saved successfully.", title), "HTML", nil)
+	TrackedAnswer(b, store, msg.Chat.Id, msg.From.Id, fmt.Sprintf("<i>✨ %s saved successfully.</i>", html.EscapeString(title)), "HTML", nil)
 }
 
 func hasMediaPoster(cfg bson.M) bool {

@@ -418,7 +418,7 @@ func persistNormalizedAnimIfNeeded(ctx context.Context, db *mongo.Database, raw,
 	}
 }
 
-func LoadGateSettings(ctx context.Context, db *mongo.Database) (bson.M, bson.M, map[string]bson.M) {
+func LoadGateSettings(ctx context.Context, db *mongo.Database) (bson.M, bson.M, map[string]bson.M, error) {
 	forceCfg := bson.M{}
 	rawAnim := bson.M{}
 	channelConfigs := make(map[string]bson.M)
@@ -430,8 +430,8 @@ func LoadGateSettings(ctx context.Context, db *mongo.Database) (bson.M, bson.M, 
 		defer cur.Close(ctx)
 		for cur.Next(ctx) {
 			var row bson.M
-			if cur.Decode(&row) != nil {
-				continue
+			if err := cur.Decode(&row); err != nil {
+				return nil, nil, nil, err
 			}
 			k, _ := row["key"].(string)
 			switch k {
@@ -446,9 +446,15 @@ func LoadGateSettings(ctx context.Context, db *mongo.Database) (bson.M, bson.M, 
 			}
 		}
 	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := cur.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	animCfg := NormalizeAnimationConfig(rawAnim)
 	persistNormalizedAnimIfNeeded(ctx, db, rawAnim, animCfg)
-	return forceCfg, animCfg, channelConfigs
+	return forceCfg, animCfg, channelConfigs, nil
 }
 
 func LoadAnimationConfig(ctx context.Context, db *mongo.Database) bson.M {
@@ -1280,14 +1286,15 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 		return false
 	}
 	user := msg.From
-	if user.Id == settings.OwnerID() {
-		return false
-	}
-	if isMod, _ := services.IsOwnerOrModerator(ctx, db.DB, user.Id, settings); isMod {
+	if services.IsOwner(user.Id, settings) {
 		return false
 	}
 
-	cfg, animCfg, channelConfigs := LoadGateSettings(ctx, db.DB)
+	cfg, animCfg, channelConfigs, gateErr := LoadGateSettings(ctx, db.DB)
+	if gateErr != nil {
+		_, _ = bot.SendMessage(msg.Chat.Id, "Could not verify subscriptions. Please try again.", nil)
+		return true
+	}
 	channels, _ := EffectiveForceJoinChannels(ctx, db.DB, settings, cfg)
 	if len(channels) == 0 {
 		return false
@@ -1518,7 +1525,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	}
 
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, user.Id, settings); isMod {
+	if services.IsOwner(user.Id, settings) {
 		deleteStartCommandAfter(bg, b, db.DB, msg, true)
 		return nil
 	}
@@ -1714,6 +1721,20 @@ func HandleChatMember(b *gotgbot.Bot, ctx *ext.Context, db *database.Database) e
 	return nil
 }
 
+func hasCallback(msg *gotgbot.Message, data string) bool {
+	if msg == nil || msg.ReplyMarkup == nil {
+		return false
+	}
+	for _, row := range msg.ReplyMarkup.InlineKeyboard {
+		for _, button := range row {
+			if button.CallbackData == data {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func HandleForceJoinRepair(b *gotgbot.Bot, ctx *ext.Context, db *database.Database) error {
 	q := ctx.CallbackQuery
 	if q == nil {
@@ -1734,7 +1755,20 @@ func HandleForceJoinRepair(b *gotgbot.Bot, ctx *ext.Context, db *database.Databa
 		return nil
 	}
 	channel := parts[2]
+	if services.IsBanned(q.From.Id) || !hasCallback(msg, q.Data) {
+		_, _ = q.Answer(b, nil)
+		return nil
+	}
 	bg := context.Background()
+	cfg, _, _, err := LoadGateSettings(bg, db.DB)
+	if err != nil {
+		return err
+	}
+	channels, err := EffectiveForceJoinChannels(bg, db.DB, db.Settings, cfg)
+	if err != nil || !slices.Contains(channels, channel) {
+		_, _ = q.Answer(b, nil)
+		return nil
+	}
 	var channelCfg bson.M
 	_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "force_join_channel", "channel": channel}).Decode(&channelCfg)
 	if channelCfg == nil {
@@ -1782,6 +1816,10 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		_, _ = q.Answer(b, nil)
 		return nil
 	}
+	if q.Message == nil || !hasCallback(MaybeInaccessibleToMessage(q.Message), q.Data) {
+		_, _ = q.Answer(b, nil)
+		return nil
+	}
 	payload := parts[2]
 	key := gateKey{userID: q.From.Id, payload: payload}
 
@@ -1819,7 +1857,11 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	}
 
 	cancelGateAnimation(b, userID, payload, false)
-	forceCfg, animCfg, channelConfigs := LoadGateSettings(bg, db.DB)
+	forceCfg, animCfg, channelConfigs, gateErr := LoadGateSettings(bg, db.DB)
+	if gateErr != nil {
+		_, _ = b.SendMessage(userID, "Could not verify subscriptions. Please try again.", nil)
+		return nil
+	}
 	channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, forceCfg)
 	selectedMedia := SelectForceJoinMedia(forceCfg)
 	forceSubEnabled := len(channels) > 0
@@ -1860,7 +1902,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	}
 
 	var missing []string
-	if isMod, _ := services.IsOwnerOrModerator(bg, db.DB, userID, settings); !isMod {
+	if !services.IsOwner(userID, settings) {
 		missing = JoinStatus(bg, b, userID, channels, db.DB, channelConfigs)
 	}
 
@@ -1901,20 +1943,20 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 				}
 			}()
 			wg.Wait()
-			if oldPost != nil && (newPost == nil || oldPost.MessageId != newPost.MessageId) {
+			if oldPost != nil && newPost != nil && (oldPost.MessageId != newPost.MessageId) {
 				_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
 			}
 			return nil
 		}
 
 		newPost := sendForceJoinPost(b, userID, forceCfg, selectedMedia, rendered, markup)
-		if animPost != nil && (newPost == nil || animPost.MessageId != newPost.MessageId) {
+		if animPost != nil && newPost != nil && (animPost.MessageId != newPost.MessageId) {
 			_, _ = b.DeleteMessage(userID, animPost.MessageId, nil)
 		}
 		if sepAnimID > 0 {
 			_, _ = b.DeleteMessage(userID, sepAnimID, nil)
 		}
-		if oldPost != nil && (newPost == nil || oldPost.MessageId != newPost.MessageId) {
+		if oldPost != nil && newPost != nil && (oldPost.MessageId != newPost.MessageId) {
 			_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
 		}
 		return nil
