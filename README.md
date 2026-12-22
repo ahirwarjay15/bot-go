@@ -49,7 +49,7 @@ The bot copies source messages; it does not require the user to receive a public
 
 ## Requirements
 
-- Go **1.25** (the module declares Go 1.25.0).
+- Go **1.27.5** (the module declares Go 1.27.5).
 - A Telegram bot token from [@BotFather](https://t.me/BotFather).
 - A MongoDB deployment and database. The broadcast worker uses MongoDB change streams, so the deployment must support change streams (for example, a replica set or sharded cluster; MongoDB Atlas clusters support this).
 - Access to the Telegram source channel(s) used by the bot.
@@ -126,7 +126,7 @@ docker run --rm \
   telegram-file-bot
 ```
 
-The Dockerfile builds a static Linux binary in a Go 1.25 Alpine build stage and runs it in a minimal Alpine runtime as a non-root user. The container exposes port 10000.
+The Dockerfile builds a static Linux binary in a Go 1.27.5 Alpine build stage and runs it in a minimal Alpine runtime as a non-root user. The container exposes port 10000.
 
 ## Deploy on Render
 

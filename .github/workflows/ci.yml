@@ -25,6 +25,8 @@ jobs:
         run: go mod download
       - name: Verify dependencies
         run: go mod verify
+      - name: Check module consistency
+        run: go mod tidy -diff
       - name: Vet
         run: go vet ./...
       - name: Test
