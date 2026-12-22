@@ -71,12 +71,16 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 			return ctx.Err()
 		case <-ticker.C:
 			now := time.Now().UTC()
-			renewCtx, cancel := context.WithTimeout(ctx, time.Duration(RenewSeconds)*time.Second)
+			// A local cancellation timer bounds a stalled renewal without adding
+			// a maxTimeMS field to every recurring MongoDB request.
+			renewCtx, cancel := context.WithCancel(ctx)
+			timer := time.AfterFunc(time.Duration(RenewSeconds)*time.Second, cancel)
 			res, err := db.Collection("service_locks").UpdateOne(
 				renewCtx,
 				pollingLeaseRenewFilter(owner, now),
 				bson.M{"$set": bson.M{"lease_until": now.Add(LeaseSeconds * time.Second)}},
 			)
+			timer.Stop()
 			cancel()
 			if err != nil {
 				return err

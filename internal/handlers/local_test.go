@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	"github.com/ahirwarjay15/bot-go/internal/config"
 	"github.com/ahirwarjay15/bot-go/internal/database"
+	"github.com/ahirwarjay15/bot-go/internal/fsm"
 	"github.com/ahirwarjay15/bot-go/internal/services"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -188,5 +190,68 @@ func TestLocalLegacyProtection(t *testing.T) {
 	}
 	if err := users.FindOne(ctx, bson.M{"user_id": 11, "banned": true, "sentinel": "untouched"}).Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalPublicStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	source := int64(-1234)
+	cfg := &config.Settings{MongoDBURI: "mongodb://127.0.0.1:27099/?replicaSet=local", MongoDBDBName: "fixture_" + bson.NewObjectID().Hex(), OwnerIDs: []int64{75}, SourceChannelID: &source}
+	db := database.NewDatabase(cfg, true, false)
+	if err := db.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	defer db.DB.Drop(context.Background())
+	if _, err := db.DB.Collection("files").InsertOne(ctx, bson.M{"key": "AbC1234", "id": "81,82"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Collection("moderators").InsertOne(ctx, bson.M{"user_id": 15}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, method+":"+r.FormValue("message_id"))
+		switch method {
+		case "copyMessage":
+			if r.FormValue("from_chat_id") != "-1234" || r.FormValue("chat_id") != "15" {
+				t.Error("wrong destination")
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, 100+len(calls))
+		case "deleteMessage":
+			io.WriteString(w, `{"ok":true,"result":true}`)
+		default:
+			t.Errorf("unexpected method %s", method)
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	cl := services.NewNoPreviewBotClient()
+	cl.DefaultRequestOpts = &gotgbot.RequestOpts{APIURL: srv.URL}
+	bot := &gotgbot.Bot{User: gotgbot.User{Id: 1, Username: "FixtureBot"}, Token: "1:TEST", BotClient: cl}
+	msg := &gotgbot.Message{From: &gotgbot.User{Id: 15}, Chat: gotgbot.Chat{Id: 15, Type: "private"}, MessageId: 7, Text: "/start AbC1234abcdefghijklmno"}
+	store := fsm.NewMemoryStorage()
+	for range 2 {
+		if err := HandleStartCommand(bot, &ext.Context{EffectiveMessage: msg}, cfg, db, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := database.SetUserBanned(ctx, db.DB, 15, true); err != nil || !ok {
+		t.Fatal(err)
+	}
+	defer database.SetUserBanned(context.Background(), db.DB, 15, false)
+	msg.MessageId = 8
+	if err := HandleStartCommand(bot, &ext.Context{EffectiveMessage: msg}, cfg, db, store); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(calls, ",") != "copyMessage:81,copyMessage:82,deleteMessage:7" {
+		t.Fatal(calls)
 	}
 }
