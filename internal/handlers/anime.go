@@ -108,7 +108,11 @@ func animeSendMessage(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.S
 	if opts.LinkPreviewOptions == nil {
 		opts.LinkPreviewOptions = &gotgbot.LinkPreviewOptions{IsDisabled: true}
 	}
-	msg, err := b.SendMessage(chatID, text, opts)
+	ctx := context.Background()
+	if chatID == AnimeLinksChatID {
+		ctx = services.CustomContent(ctx)
+	}
+	msg, err := b.SendMessageWithContext(ctx, chatID, text, opts)
 	animeSendMu.Lock()
 	animeLastSent[chatID] = time.Now()
 	animeSendMu.Unlock()
@@ -124,7 +128,6 @@ func animeFloodWaitDuration(retrySeconds int64) time.Duration {
 }
 
 func animeRetryStep[T any](label string, op func() (T, error)) (T, error) {
-	attempt := 0
 	for {
 		res, err := op()
 		if err == nil {
@@ -136,13 +139,9 @@ func animeRetryStep[T any](label string, op func() (T, error)) (T, error) {
 			time.Sleep(wait)
 			continue
 		}
-		if attempt >= 3 {
-			var zero T
-			return zero, err
-		}
-		attempt++
-		slog.Warn("Anime step failed; retrying in 20s", "label", label, "attempt", attempt, "err", err)
-		time.Sleep(20 * time.Second)
+		// Mutations with ambiguous transport outcomes require operator review.
+		var zero T
+		return zero, err
 	}
 }
 

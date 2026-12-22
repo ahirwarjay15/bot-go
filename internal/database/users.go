@@ -610,12 +610,6 @@ func MigrateUserStorage(ctx context.Context, db *mongo.Database) (int64, error) 
 					return nil, err
 				}
 
-				if _, err := db.Collection("system_migrations").DeleteMany(sessCtx, bson.M{
-					"_id":       bson.M{"$ne": UserMigrationID},
-					"completed": true,
-				}); err != nil {
-					return nil, err
-				}
 				_, err = db.Collection("system_migrations").UpdateOne(
 					sessCtx,
 					bson.M{"_id": UserMigrationID},

@@ -1,0 +1,111 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+type preserveFormat struct{}
+
+// CustomContent keeps plain user text and captions plain, even without entities.
+func CustomContent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, preserveFormat{}, true)
+}
+
+type queuedRetry struct{}
+
+// DurableRetry lets an existing queue reschedule its own rejected mutation.
+func DurableRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, queuedRetry{}, true)
+}
+
+type floodGate struct{ outgoing, pollingGate deadlineGate }
+type deadlineGate struct {
+	mu    sync.Mutex
+	until time.Time
+	save  func(context.Context, time.Time) error
+}
+
+func (g *deadlineGate) wait(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Lock()
+		wait := time.Until(g.until)
+		g.mu.Unlock()
+		if wait <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// Only a confirmed Telegram rejection is replayable. Recheck the shared
+// deadline after every wake because another request can extend the wait.
+func (g *deadlineGate) do(ctx context.Context, send func() (json.RawMessage, error)) (json.RawMessage, error) {
+	for {
+		if err := g.wait(ctx); err != nil {
+			return nil, err
+		}
+		result, err := send()
+		seconds, limited := RetryAfterSeconds(err)
+		if !limited {
+			return result, err
+		}
+		until := time.Now().UTC().Add(time.Duration(seconds) * time.Second)
+		g.mu.Lock()
+		later := until.After(g.until)
+		if later {
+			g.until = until
+		}
+		g.mu.Unlock()
+		if later && g.save != nil {
+			checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			saveErr := g.save(checkpoint, until)
+			cancel()
+			if saveErr != nil {
+				slog.Error("Could not persist Telegram retry deadline", "err", saveErr)
+			}
+		}
+		if ctx.Value(queuedRetry{}) != nil {
+			return nil, err
+		}
+	}
+}
+
+func (c *NoPreviewBotClient) attachLease(ctx context.Context, db *mongo.Database) error {
+	c.lifetime = ctx
+	locks := db.Collection("service_locks")
+	key := bson.M{"_id": "telegram-retry-after"}
+	var record bson.M
+	err := locks.FindOne(ctx, key).Decode(&record)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return err
+	}
+	for field, g := range map[string]*deadlineGate{"outgoing": &c.flood.outgoing, "polling": &c.flood.pollingGate} {
+		if until, ok := asTimeUTC(record[field]); ok && until.After(g.until) {
+			g.until = until
+		}
+		g.save = func(ctx context.Context, until time.Time) error {
+			// Round up to MongoDB millisecond precision.
+			_, err := locks.UpdateOne(ctx, key, bson.M{"$max": bson.M{field: until.Add(time.Millisecond - time.Nanosecond)}}, options.UpdateOne().SetUpsert(true))
+			return err
+		}
+	}
+	return nil
+}

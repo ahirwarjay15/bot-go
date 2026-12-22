@@ -1468,10 +1468,17 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	if payload != "" {
 		var record bson.M
 		if len(payload) == 22 && database.IsAlphaNumASCII(payload) {
-			record, _ = repo.GetFile(bg, payload[:7])
+			var lookupErr error
+			record, lookupErr = repo.GetFile(bg, payload[:7])
+			if lookupErr != nil {
+				_, _ = b.SendMessage(user.Id, "File lookup is temporarily unavailable.", nil)
+				return lookupErr
+			}
 		}
 		if record == nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "<i>This link is invalid or has expired.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+			if _, err := b.SendMessage(msg.Chat.Id, "<i>This link is invalid or has expired.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
+				return err
+			}
 			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
 			deleteStartCommandAfter(bg, b, db.DB, msg, true)
 			return nil
@@ -1482,34 +1489,29 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			return nil
 		}
 
-		var autoCfg bson.M
-		hasAuto := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete", "enabled": true}).Decode(&autoCfg) == nil
-		requestKey := ""
-		if hasAuto {
-			requestKey = fmt.Sprintf("start:%d:%d", user.Id, msg.MessageId)
-			claimed, _ := services.ClaimDeliveryRequest(bg, db.DB, requestKey, user.Id, payload)
-			if !claimed {
-				deleteStartCommandAfter(bg, b, db.DB, msg, true)
-				return nil
-			}
+		requestKey := fmt.Sprintf("start:%d:%d", msg.Chat.Id, msg.MessageId)
+		claimed, claimErr := services.ClaimDeliveryRequest(bg, db.DB, requestKey, user.Id, payload)
+		if claimErr != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not start delivery. Please try again.", nil)
+			return claimErr
 		}
-
-		success := false
-		defer func() {
-			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-			deleteStartCommandAfter(bg, b, db.DB, msg, false)
-			if requestKey != "" {
-				_ = services.FinishDeliveryRequest(bg, db.DB, requestKey, success)
-			}
-		}()
-
+		if !claimed {
+			return nil
+		}
 		SendFileAnimation(bg, b, db.DB, msg.Chat.Id)
 		sent, failed, err := DeliverPayload(bg, b, db, settings, msg.Chat.Id, payload, record, requestKey)
+		if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, err == nil && failed == 0 && sent > 0); finishErr != nil {
+			slog.Error("Delivery checkpoint failed", "err", finishErr)
+		}
+		if sent > 0 {
+			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
+			deleteStartCommandAfter(bg, b, db.DB, msg, false)
+		}
 		if err != nil {
 			if services.IsTelegramAPIError(err) {
 				_, _ = b.SendMessage(msg.Chat.Id, "This file is currently unavailable. Please contact the bot owner.", nil)
 			} else {
-				_, _ = b.SendMessage(msg.Chat.Id, "<i><i>Delivery failed due to a temporary error.</i> Please try the link again.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				_, _ = b.SendMessage(msg.Chat.Id, "<i>Delivery could not be confirmed. Check the received files before retrying.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 			}
 			return nil
 		}
@@ -1517,11 +1519,10 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		if isBatch && sent == 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, "<i><i>None of the batch files could be delivered.</i> The source messages may be unavailable.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		} else if isBatch && failed > 0 {
-			slog.Warn("Batch delivery partial", "delivered", sent, "failed", failed)
+			_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("Delivered %d files. %d could not be delivered.", sent, failed), nil)
 		} else if !isBatch && sent == 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, "<i>This file is currently unavailable. The source message may have been deleted or become inaccessible.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		}
-		success = sent > 0
 		return nil
 	}
 
@@ -1558,13 +1559,17 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			if markup != nil {
 				opts.ReplyMarkup = markup
 			}
-			_, _ = b.SendAnimation(msg.Chat.Id, gotgbot.InputFileByID(fid), opts)
+			if _, err := b.SendAnimationWithContext(services.CustomContent(bg), msg.Chat.Id, gotgbot.InputFileByID(fid), opts); err != nil {
+				return err
+			}
 		} else if pid, _ := cfg["poster_photo_id"].(string); pid != "" {
 			opts := &gotgbot.SendPhotoOpts{Caption: text, ParseMode: "HTML"}
 			if markup != nil {
 				opts.ReplyMarkup = markup
 			}
-			_, _ = b.SendPhoto(msg.Chat.Id, gotgbot.InputFileByID(pid), opts)
+			if _, err := b.SendPhotoWithContext(services.CustomContent(bg), msg.Chat.Id, gotgbot.InputFileByID(pid), opts); err != nil {
+				return err
+			}
 		} else {
 			opts := &gotgbot.SendMessageOpts{
 				ParseMode:          "HTML",
@@ -1573,7 +1578,9 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			if markup != nil {
 				opts.ReplyMarkup = markup
 			}
-			_, _ = b.SendMessage(msg.Chat.Id, text, opts)
+			if _, err := b.SendMessageWithContext(services.CustomContent(bg), msg.Chat.Id, text, opts); err != nil {
+				return err
+			}
 		}
 	}
 	cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
@@ -1943,7 +1950,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 				}
 			}()
 			wg.Wait()
-			if oldPost != nil && newPost != nil && (oldPost.MessageId != newPost.MessageId) {
+			if oldPost != nil && newPost != nil && oldPost.MessageId != newPost.MessageId {
 				_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
 			}
 			return nil
@@ -1956,7 +1963,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		if sepAnimID > 0 {
 			_, _ = b.DeleteMessage(userID, sepAnimID, nil)
 		}
-		if oldPost != nil && newPost != nil && (oldPost.MessageId != newPost.MessageId) {
+		if oldPost != nil && newPost != nil && oldPost.MessageId != newPost.MessageId {
 			_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
 		}
 		return nil
@@ -1973,7 +1980,12 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	repo := database.NewFileRepository(db.DB)
 	var record bson.M
 	if len(payload) == 22 && database.IsAlphaNumASCII(payload) {
-		record, _ = repo.GetFile(bg, payload[:7])
+		var lookupErr error
+		record, lookupErr = repo.GetFile(bg, payload[:7])
+		if lookupErr != nil {
+			_, _ = b.SendMessage(userID, "File lookup is temporarily unavailable.", nil)
+			return lookupErr
+		}
 	}
 	if record == nil {
 		if oldPost != nil {
@@ -1988,25 +2000,25 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		anchor = strconv.FormatInt(oldPost.MessageId, 10)
 	}
 	requestKey := fmt.Sprintf("forcejoin:%d:%s:%s", userID, anchor, payload)
-	claimed, _ := services.ClaimDeliveryRequest(bg, db.DB, requestKey, userID, payload)
+	claimed, claimErr := services.ClaimDeliveryRequest(bg, db.DB, requestKey, userID, payload)
+	if claimErr != nil {
+		return claimErr
+	}
 	if !claimed {
 		return nil
 	}
 
-	if oldPost != nil {
-		_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
-	}
 	if sepAnimID > 0 {
-		_, _ = b.DeleteMessage(userID, sepAnimID, nil)
+		safeDeleteMessage(b, userID, sepAnimID)
 	}
-
-	success := false
-	defer func() {
-		_ = services.FinishDeliveryRequest(bg, db.DB, requestKey, success)
-	}()
-
 	SendFileAnimation(bg, b, db.DB, userID)
-	sent, _, err := DeliverPayload(bg, b, db, settings, userID, payload, record, requestKey)
+	sent, failed, err := DeliverPayload(bg, b, db, settings, userID, payload, record, requestKey)
+	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, err == nil && failed == 0 && sent > 0); finishErr != nil {
+		slog.Error("Delivery checkpoint failed", "err", finishErr)
+	}
+	if sent > 0 && oldPost != nil {
+		safeDeleteMessage(b, userID, oldPost.MessageId)
+	}
 	if err != nil {
 		if services.IsTelegramAPIError(err) {
 			_, _ = b.SendMessage(userID, "<i>File delivery failed. Contact the owner.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
@@ -2021,6 +2033,8 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	} else if !isBatch && sent == 0 {
 		_, _ = b.SendMessage(userID, "<i>This file is currently unavailable. The source message may have been deleted or become inaccessible.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	}
-	success = sent > 0
+	if sent > 0 && failed > 0 {
+		_, _ = b.SendMessage(userID, fmt.Sprintf("Delivered %d files. %d could not be delivered.", sent, failed), nil)
+	}
 	return nil
 }

@@ -3,8 +3,8 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"html"
 	"errors"
+	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +17,8 @@ import (
 // globally on sendMessage and editMessageText (mirroring aiogram DefaultBotProperties).
 type NoPreviewBotClient struct {
 	*gotgbot.BaseBotClient
+	flood    floodGate
+	lifetime context.Context
 }
 
 func NewNoPreviewBotClient() *NoPreviewBotClient {
@@ -53,17 +55,38 @@ func (c *NoPreviewBotClient) RequestWithContext(
 		for k, v := range params {
 			copied[k] = v
 		}
-		applyDefaultItalicToPlainText(copied)
+		if ctx.Value(preserveFormat{}) == nil {
+			applyDefaultItalicToPlainText(copied)
+		}
 		if method == "sendMessage" || method == "editMessageText" {
 			if _, exists := copied["link_preview_options"]; !exists {
 				copied["link_preview_options"] = `{"is_disabled":true}`
 			}
 		}
-		return c.BaseBotClient.RequestWithContext(ctx, token, method, copied, opts)
+		params = copied
 	}
-	return c.BaseBotClient.RequestWithContext(ctx, token, method, params, opts)
+	if c.lifetime != nil {
+		if c.lifetime.Err() != nil {
+			return nil, context.Canceled
+		}
+		if ctx.Done() == nil {
+			ctx = c.lifetime
+		} else {
+			req, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(c.lifetime, cancel)
+			defer stop()
+			ctx = req
+		}
+	}
+	gate := &c.flood.outgoing
+	if method == "getUpdates" {
+		gate = &c.flood.pollingGate
+	}
+	return gate.do(ctx, func() (json.RawMessage, error) {
+		return c.BaseBotClient.RequestWithContext(ctx, token, method, params, opts)
+	})
 }
-
 
 var telegramFormattingTags = []string{
 	"<b", "</b", "<strong", "</strong", "<i", "</i", "<em", "</em",
@@ -86,10 +109,7 @@ func applyDefaultItalicToPlainText(params map[string]any) {
 	if !ok || strings.TrimSpace(value) == "" {
 		return
 	}
-	if entities, ok := params[entityField].([]any); ok && len(entities) > 0 {
-		return
-	}
-	if entities, ok := params[entityField].([]map[string]any); ok && len(entities) > 0 {
+	if _, ok := params[entityField]; ok {
 		return
 	}
 	parseMode, _ := params["parse_mode"].(string)
@@ -112,7 +132,7 @@ func applyDefaultItalicToPlainText(params map[string]any) {
 // RetryAfterSeconds extracts Telegram's flood-control retry_after value if err is a 429 TelegramError.
 func RetryAfterSeconds(err error) (int64, bool) {
 	var tgErr *gotgbot.TelegramError
-	if errors.As(err, &tgErr) && tgErr.ResponseParams != nil && tgErr.ResponseParams.RetryAfter > 0 {
+	if errors.As(err, &tgErr) && tgErr.Code == 429 && tgErr.ResponseParams != nil && tgErr.ResponseParams.RetryAfter > 0 {
 		return tgErr.ResponseParams.RetryAfter, true
 	}
 	return 0, false

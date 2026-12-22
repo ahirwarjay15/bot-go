@@ -131,7 +131,11 @@ func runWorkerSafely(ctx context.Context, worker func(context.Context) error) (e
 
 func superviseWorker(ctx context.Context, name string, restartDelay time.Duration, worker func(context.Context) error) {
 	for {
+		started := time.Now()
 		err := runWorkerSafely(ctx, worker)
+		if time.Since(started) > time.Minute {
+			restartDelay = 5 * time.Second
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -141,6 +145,7 @@ func superviseWorker(ctx context.Context, name string, restartDelay time.Duratio
 			slog.Error("Background worker exited unexpectedly; restarting", "worker", name, "restart_delay", restartDelay)
 		}
 		timer := time.NewTimer(restartDelay)
+		restartDelay = min(5*time.Minute, restartDelay*2)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -150,10 +155,23 @@ func superviseWorker(ctx context.Context, name string, restartDelay time.Duratio
 	}
 }
 
+// Before 04:00 the most recent cleanup was yesterday. Include every
+// earlier exhausted task so missed runs cannot strand it indefinitely.
+func retryCutoff(now time.Time) time.Time {
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if now.Hour() < 4 {
+		day = day.AddDate(0, 0, -1)
+	}
+	return day.UTC()
+}
+
 func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database, bot *gotgbot.Bot) error {
 	tz, err := time.LoadLocation("Asia/Kolkata")
 	if err != nil {
 		tz = time.FixedZone("IST", 5*3600+30*60)
+	}
+	if _, err := services.RetryExhaustedAutoDeleteTasks(ctx, db, bot, retryCutoff(time.Now().In(tz))); err != nil {
+		return err
 	}
 	for {
 		nowLocal := time.Now().In(tz)
@@ -173,11 +191,7 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database, bot 
 		case <-timer.C:
 		}
 
-		cleanupLocal := time.Now().In(tz)
-		todayStart := time.Date(cleanupLocal.Year(), cleanupLocal.Month(), cleanupLocal.Day(), 0, 0, 0, 0, tz)
-		previousDayStart := todayStart.AddDate(0, 0, -1).UTC()
-		currentDayStart := todayStart.UTC()
-		retried, retryErr := services.RetryExhaustedAutoDeleteTasks(ctx, db, bot, previousDayStart, currentDayStart)
+		retried, retryErr := services.RetryExhaustedAutoDeleteTasks(ctx, db, bot, retryCutoff(time.Now().In(tz)))
 		cutoff := time.Now().UTC().Add(-24 * time.Hour)
 		transients, tErr := database.CleanupCompletedTransients(ctx, db)
 		draftRes, dErr := db.Collection("broadcast_drafts").DeleteMany(ctx, bson.M{
@@ -461,7 +475,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	db := database.NewDatabase(settings, true, true)
+	db := database.NewDatabase(settings, true, false)
 	if err := connectDatabaseWithRetry(ctx, db, 5*time.Second, 60*time.Second); err != nil {
 		slog.Error("Stopped before MongoDB became ready", "err", err)
 		return
@@ -473,13 +487,8 @@ func main() {
 		_ = db.Close(closeCtx)
 	}()
 
-	services.ConfigureBotCommands(ctx, bot, settings, db.DB)
-	if _, err := database.CleanupLegacyDatabase(ctx, bot, db.Client, settings.MongoDBDBName); err != nil {
-		slog.Error("Legacy database cleanup failed", "err", err)
-	}
-
 	var wg sync.WaitGroup
-	{
+	startWorkers := func() {
 		workers := []struct {
 			name string
 			fn   func(context.Context) error
@@ -512,10 +521,13 @@ func main() {
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
 		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
+			startWorkers()
 			pollingReady.Store(true)
 			serviceReady.Store(databaseReady.Load() && pollingReady.Load())
 			slog.Info("Bot polling is ready")
-		}); err != nil && !errors.Is(err, context.Canceled) {
+			wg.Add(1)
+			go func() { defer wg.Done(); services.ConfigureBotCommands(ctx, bot, settings, db.DB) }()
+		}, func() { serviceReady.Store(false); pollingReady.Store(false); stop() }); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}
 		pollingReady.Store(false)

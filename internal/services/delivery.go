@@ -64,7 +64,7 @@ func ClaimDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey st
 	}
 	var existing bson.M
 	if findErr := db.Collection("delivery_requests").FindOne(ctx, bson.M{"request_key": requestKey}).Decode(&existing); findErr != nil {
-		return false, nil
+		return false, findErr
 	}
 	status, _ := existing["status"].(string)
 	if status == "processing" || status == "done" {
@@ -81,8 +81,12 @@ func ClaimDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey st
 	return res.ModifiedCount > 0, nil
 }
 
-func FinishDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey string, _ bool) error {
-	_, err := db.Collection("delivery_requests").DeleteOne(ctx, bson.M{"request_key": requestKey})
+func FinishDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey string, success bool) error {
+	status := "unknown"
+	if success {
+		status = "done"
+	}
+	_, err := db.Collection("delivery_requests").UpdateOne(ctx, bson.M{"request_key": requestKey, "status": "processing"}, bson.M{"$set": bson.M{"status": status, "updated_at": time.Now().UTC()}})
 	return err
 }
 
@@ -320,6 +324,14 @@ func StoredMessageIDs(raw any) []int64 {
 			}
 		}
 		return out
+	case []int64:
+		return append([]int64(nil), v...)
+	case []int:
+		out := make([]int64, len(v))
+		for i, id := range v {
+			out[i] = int64(id)
+		}
+		return out
 	case bson.A:
 		out := make([]int64, 0, len(v))
 		for _, item := range v {
@@ -457,6 +469,7 @@ func DeliverBatch(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, set
 		for _, ri := range rawItems {
 			m, ok := database.AsMap(ri)
 			if !ok {
+				items = append(items, DeliveryItem{})
 				continue
 			}
 			cid, _ := database.ToInt64(m["source_chat_id"])
@@ -486,15 +499,15 @@ func DeliverBatch(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, set
 			rawIDs = batch["source_message_id"]
 		}
 		mids := StoredMessageIDs(rawIDs)
-		compactBtns := stringSlice(batch["buttons"])
-		for _, mid := range mids {
-			midStr := strconv.FormatInt(mid, 10)
-			var matched []string
-			for _, entry := range compactBtns {
-				if strings.SplitN(entry, "|", 2)[0] == midStr {
-					matched = append(matched, entry)
-				}
+		byID := make(map[string][]string)
+		for _, entry := range stringSlice(batch["buttons"]) {
+			id, _, ok := strings.Cut(entry, "|")
+			if ok {
+				byID[id] = append(byID[id], entry)
 			}
+		}
+		for _, mid := range mids {
+			matched := byID[strconv.FormatInt(mid, 10)]
 			items = append(items, DeliveryItem{
 				SourceChatID:    cid,
 				SourceMessageID: mid,
@@ -519,16 +532,21 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			bson.M{"key": "custom_buttons"},
 		},
 	})
-	if err == nil {
-		defer cur.Close(ctx)
-		for cur.Next(ctx) {
-			var doc bson.M
-			if cur.Decode(&doc) == nil {
-				if k, ok := doc["key"].(string); ok {
-					settingsByKey[k] = doc
-				}
-			}
+	if err != nil {
+		return 0, 0, err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var doc bson.M
+		if err := cur.Decode(&doc); err != nil {
+			return 0, 0, err
 		}
+		if k, ok := doc["key"].(string); ok {
+			settingsByKey[k] = doc
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return 0, 0, err
 	}
 
 	auto := settingsByKey["auto_delete"]
@@ -551,6 +569,7 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			"user_id":                userID,
 			"message_ids":            bson.A{},
 			"deadline":               nil,
+			"interval_minutes":       minutes,
 			"deeplink":               deeplink,
 			"status":                 "delivering",
 			"updated_at":             time.Now().UTC(),
@@ -565,12 +584,18 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			},
 			"request_key": taskKey,
 		}
-		_, _ = db.Collection("tasks").UpdateOne(
+		created, err := db.Collection("tasks").UpdateOne(
 			ctx,
 			bson.M{"request_key": taskKey},
 			bson.M{"$setOnInsert": task},
 			options.UpdateOne().SetUpsert(true),
 		)
+		if err != nil {
+			return 0, 0, err
+		}
+		if created.UpsertedCount != 1 {
+			return 0, 0, errors.New("delivery already scheduled")
+		}
 	}
 
 	// Build fallback custom buttons (max 2)
@@ -596,8 +621,14 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 		}
 	}
 
+	var deliveryErr error
+	var delivered []int64
 	sentCount, failedCount := 0, 0
 	for _, item := range items {
+		if item.SourceChatID == 0 || item.SourceMessageID <= 0 {
+			failedCount++
+			continue
+		}
 		markup := item.ReplyMarkup
 		if markup == nil && fallbackMarkup != nil {
 			markup = fallbackMarkup
@@ -607,25 +638,32 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			opts.ReplyMarkup = markup
 		}
 		sent, copyErr := bot.CopyMessageWithContext(ctx, userID, item.SourceChatID, item.SourceMessageID, opts)
+		if copyErr == nil && (sent == nil || sent.MessageId <= 0) {
+			copyErr = errors.New("missing Telegram copy confirmation")
+		}
 		if copyErr != nil {
+			if !IsTelegramAPIError(copyErr) {
+				deliveryErr = copyErr
+			}
 			slog.Warn("Delivery item failed", "source_message_id", item.SourceMessageID, "user_id", userID, "err", copyErr)
 			failedCount++
 			continue
 		}
-		if taskKey != "" {
-			_, _ = db.Collection("tasks").UpdateOne(
-				ctx,
-				bson.M{"request_key": taskKey},
-				bson.M{
-					"$push": bson.M{"message_ids": sent.MessageId},
-					"$set":  bson.M{"updated_at": time.Now().UTC()},
-				},
-			)
-		}
 		sentCount++
+		if taskKey != "" {
+			delivered = append(delivered, sent.MessageId)
+			res, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"request_key": taskKey, "status": "delivering"}, bson.M{"$addToSet": bson.M{"message_ids": sent.MessageId}, "$set": bson.M{"updated_at": time.Now().UTC()}})
+			if err != nil || res.MatchedCount != 1 {
+				deliveryErr = errors.New("failed to checkpoint delivered copy")
+				break
+			}
+		}
 	}
 
 	if taskKey != "" {
+		if sentCount == 0 && deliveryErr != nil {
+			return 0, failedCount, deliveryErr
+		}
 		if sentCount == 0 {
 			_, _ = db.Collection("tasks").DeleteOne(ctx, bson.M{"request_key": taskKey})
 		} else {
@@ -655,69 +693,57 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			} else {
 				sendOpts.ParseMode = "HTML"
 			}
-			alert, sendErr := bot.SendMessageWithContext(ctx, userID, noticeText, sendOpts)
+			updates := bson.M{"status": "pending", "deadline": deadline, "updated_at": time.Now().UTC(), "message_ids": delivered}
+			alert, sendErr := bot.SendMessageWithContext(CustomContent(ctx), userID, noticeText, sendOpts)
 			if sendErr != nil {
 				slog.Warn("Auto-delete notice could not be sent; file delivery remains successful", "err", sendErr)
 			} else {
-				_, _ = db.Collection("tasks").UpdateOne(
-					ctx,
-					bson.M{"request_key": taskKey},
-					bson.M{"$set": bson.M{"notice_message_id": alert.MessageId}},
-				)
+				updates["notice_message_id"] = alert.MessageId
 			}
-			_, _ = db.Collection("tasks").UpdateOne(
-				ctx,
-				bson.M{"request_key": taskKey, "status": "delivering"},
-				bson.M{"$set": bson.M{"status": "pending", "deadline": deadline, "updated_at": time.Now().UTC()}},
-			)
+			res, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"request_key": taskKey, "status": "delivering"}, bson.M{"$set": updates})
+			if err != nil || res.MatchedCount != 1 {
+				return sentCount, failedCount, errors.New("delivery expiry checkpoint unresolved")
+			}
 		}
 	}
-
-	return sentCount, failedCount, nil
+	return sentCount, failedCount, deliveryErr
 }
 
-// RetryExhaustedAutoDeleteTasks requeues only tasks exhausted during the previous IST calendar day.
-// The existing change-stream worker performs the single final attempt; retry_count remains 3,
-// so a failure on that attempt is terminal and the task is removed by the worker.
-func RetryExhaustedAutoDeleteTasks(ctx context.Context, db *mongo.Database, _ *gotgbot.Bot, previousDayStart, currentDayStart time.Time) (int64, error) {
+// RetryExhaustedAutoDeleteTasks includes missed days, exactly once per failed task.
+func RetryExhaustedAutoDeleteTasks(ctx context.Context, db *mongo.Database, _ *gotgbot.Bot, currentDayStart time.Time) (int64, error) {
 	res, err := db.Collection("tasks").UpdateMany(
 		ctx,
-		bson.M{"status": "failed", "retry_count": bson.M{"$gte": 3}, "exhausted_at": bson.M{"$gte": previousDayStart, "$lt": currentDayStart}},
+		bson.M{"status": "failed", "retry_count": bson.M{"$gte": 3}, "final_retry_at": bson.M{"$exists": false}, "exhausted_at": bson.M{"$lt": currentDayStart}},
 		bson.M{"$set": bson.M{"status": "pending", "deadline": time.Now().UTC(), "final_retry_at": time.Now().UTC()}, "$unset": bson.M{"claimed_at": ""}},
 	)
-	if err != nil { return 0, err }
+	if err != nil {
+		return 0, err
+	}
 	return res.ModifiedCount, nil
 }
+
+// RecoverDeliveries runs once under the polling lease, before new updates.
+// No active delivery can be mistaken for an interrupted one during a long wait.
+func RecoverDeliveries(ctx context.Context, db *mongo.Database) error {
+	_, err := db.Collection("tasks").UpdateMany(ctx, bson.M{"status": "delivering", "message_ids.0": bson.M{"$exists": true}}, mongo.Pipeline{
+		{{Key: "$set", Value: bson.M{"status": "pending", "deadline": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$updated_at", "$$NOW"}}, bson.M{"$multiply": bson.A{60000, bson.M{"$ifNull": bson.A{"$interval_minutes", 5}}}}}}}}},
+	})
+	return err
+}
+
+var errUnknownSend = errors.New("after-delete completion unconfirmed")
 
 // RunTaskWorker watches MongoDB Change Streams for pending expiry tasks and executes bulk deletions + after-delete updates.
 func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) error {
 	now := time.Now().UTC()
-	staleBefore := now.Add(-10 * time.Minute)
-	staleDelivering := bson.M{
-		"status": "delivering",
-		"$or": bson.A{
-			bson.M{"updated_at": bson.M{"$lte": staleBefore}},
-			bson.M{"updated_at": bson.M{"$exists": false}, "created_at": bson.M{"$lte": staleBefore}},
-		},
+	// Only the lease holder runs this worker. Recover interrupted deletion
+	// attempts, but never replay an unconfirmed standalone After Delete send.
+	if _, err := db.Collection("tasks").UpdateMany(ctx, bson.M{"status": "processing", "after_sending": true}, bson.M{"$set": bson.M{"status": "unknown", "updated_at": now}}); err != nil {
+		return err
 	}
-	_, _ = db.Collection("tasks").UpdateMany(
-		ctx,
-		bson.M{"$and": bson.A{staleDelivering, bson.M{"message_ids": bson.M{"$exists": true, "$ne": bson.A{}}}}},
-		bson.M{"$set": bson.M{"status": "pending", "deadline": now, "updated_at": now}},
-	)
-	_, _ = db.Collection("tasks").DeleteMany(
-		ctx,
-		bson.M{"$and": bson.A{staleDelivering, bson.M{"$or": bson.A{
-			bson.M{"message_ids": bson.M{"$exists": false}},
-			bson.M{"message_ids": nil},
-			bson.M{"message_ids": bson.A{}},
-		}}}},
-	)
-	_, _ = db.Collection("tasks").UpdateMany(
-		ctx,
-		bson.M{"status": "processing"},
-		bson.M{"$set": bson.M{"status": "pending", "deadline": now, "updated_at": now}, "$unset": bson.M{"claimed_at": ""}},
-	)
+	if _, err := db.Collection("tasks").UpdateMany(ctx, bson.M{"status": "processing"}, bson.M{"$set": bson.M{"status": "pending", "deadline": now, "updated_at": now}, "$unset": bson.M{"claimed_at": ""}}); err != nil {
+		return err
+	}
 
 	pipeline := mongo.Pipeline{
 		{{Key: "$match", Value: bson.M{"$or": bson.A{
@@ -821,19 +847,30 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 				bson.M{"_id": task["_id"], "status": "pending"},
 				bson.M{"$set": bson.M{"status": "processing", "claimed_at": time.Now().UTC()}},
 			)
-			if err != nil || claimed.ModifiedCount == 0 {
+			if err != nil {
+				return err
+			}
+			if claimed.ModifiedCount == 0 {
 				continue
 			}
 
 			execErr := func() error {
 				userID, _ := database.ToInt64(task["user_id"])
+				if userID <= 0 {
+					return errors.New("invalid expiry destination")
+				}
 				if deleted, _ := task["messages_deleted"].(bool); !deleted {
 					msgIDs := StoredMessageIDs(task["message_ids"])
-					if err := DeleteScheduledMessages(ctx, bot, userID, msgIDs); err != nil {
+					if len(msgIDs) == 0 {
+						return errors.New("missing delivered message IDs")
+					}
+					if err := DeleteScheduledMessages(DurableRetry(ctx), bot, userID, msgIDs); err != nil {
 						slog.Warn("Could not bulk-delete messages; task will retry", "user_id", userID, "err", err)
 						return err
 					}
-					_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"messages_deleted": true}})
+					if _, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"messages_deleted": true}}); err != nil {
+						return err
+					}
 				}
 
 				var after bson.M
@@ -847,6 +884,8 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 					var doc bson.M
 					if err := db.Collection("settings").FindOne(ctx, bson.M{"key": "after_delete", "enabled": true}).Decode(&doc); err == nil {
 						after = doc
+					} else if err != mongo.ErrNoDocuments {
+						return err
 					}
 				}
 
@@ -886,7 +925,7 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 						if markup != nil {
 							opts.ReplyMarkup = *markup
 						}
-						if _, _, err := bot.EditMessageTextWithContext(ctx, opts); err != nil {
+						if _, _, err := bot.EditMessageTextWithContext(CustomContent(DurableRetry(ctx)), opts); err != nil && !(IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message is not modified")) {
 							slog.Error("After-delete replacement failed; expiry task will retry", "err", err)
 							return err
 						}
@@ -898,17 +937,31 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 						if markup != nil {
 							opts.ReplyMarkup = markup
 						}
-						if _, err := bot.SendMessageWithContext(ctx, userID, text, opts); err != nil {
-							slog.Error("After-delete send failed; expiry task will retry", "err", err)
+						claimed, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"], "status": "processing", "after_sending": bson.M{"$ne": true}}, bson.M{"$set": bson.M{"after_sending": true}})
+						if err != nil {
+							return err
+						}
+						if claimed.ModifiedCount != 1 {
+							return errUnknownSend
+						}
+						if _, err := bot.SendMessageWithContext(CustomContent(DurableRetry(ctx)), userID, text, opts); err != nil {
+							if !IsTelegramAPIError(err) {
+								return errUnknownSend
+							}
+							if _, clearErr := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$unset": bson.M{"after_sending": ""}}); clearErr != nil {
+								return errUnknownSend
+							}
 							return err
 						}
 					}
-					_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"after_delete_attempted": true}})
 				} else if after == nil && hasNotice && noticeID > 0 {
-					_, _ = bot.DeleteMessageWithContext(ctx, userID, noticeID, nil)
+					if _, err := bot.DeleteMessageWithContext(DurableRetry(ctx), userID, noticeID, nil); err != nil && !(IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message to delete not found")) {
+						return err
+					}
 				}
-
-				_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "done", "finished_at": time.Now().UTC()}})
+				if _, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "done", "finished_at": time.Now().UTC(), "after_delete_attempted": after != nil}, "$unset": bson.M{"after_sending": ""}}); err != nil {
+					return errUnknownSend
+				}
 				if expKey, ok := task["request_key"].(string); ok && expKey != "" {
 					deliveryKey := strings.TrimPrefix(expKey, "batch-expiry:")
 					_, _ = db.Collection("delivery_requests").DeleteOne(ctx, bson.M{"request_key": deliveryKey, "status": "done"})
@@ -918,32 +971,41 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 			}()
 
 			if execErr != nil {
-				retryCount, _ := database.ToInt64(task["retry_count"])
-				if retryCount < 3 {
-					retryCount++
-					retryAt := time.Now().UTC().Add(1 * time.Minute)
-					slog.Warn("Expiry task failed; scheduling retry in 1 minute", "attempt", retryCount, "err", execErr)
-					_, _ = db.Collection("tasks").UpdateOne(
-						ctx,
-						bson.M{"_id": task["_id"]},
-						bson.M{
-							"$set": bson.M{
-								"status":        "pending",
-								"retry_count":   retryCount,
-								"deadline":      retryAt,
-								"last_error_at": time.Now().UTC(),
-							},
-							"$unset": bson.M{"claimed_at": ""},
-						},
-					)
-				} else if task["final_retry_at"] != nil {
-					slog.Error("Final 04:00 Auto Delete retry failed; deleting exhausted task", "task_id", task["_id"], "err", execErr)
-					_, _ = db.Collection("tasks").DeleteOne(ctx, bson.M{"_id": task["_id"]})
-				} else {
-					slog.Error("Expiry task exhausted 3 retries; retaining it for the next 04:00 final attempt", "task_id", task["_id"], "err", execErr)
-					_, _ = db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "failed", "retry_count": 3, "exhausted_at": time.Now().UTC(), "last_error_at": time.Now().UTC()}, "$unset": bson.M{"claimed_at": "", "deadline": ""}})
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				update := expiryFailure(task, execErr, time.Now().UTC())
+				if _, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"], "status": "processing"}, update); err != nil {
+					return err
 				}
 			}
 		}
 	}
+}
+
+func expiryFailure(task bson.M, err error, now time.Time) bson.M {
+	count, _ := database.ToInt64(task["retry_count"])
+	set := bson.M{"last_error_at": now}
+	unset := bson.M{"claimed_at": ""}
+	switch {
+	case errors.Is(err, errUnknownSend):
+		set["status"] = "unknown"
+	default:
+		if seconds, limited := RetryAfterSeconds(err); limited {
+			set["status"] = "pending"
+			set["deadline"] = now.Add(time.Duration(seconds)*time.Second + time.Millisecond)
+		} else if count < 3 {
+			set["status"] = "pending"
+			set["retry_count"] = count + 1
+			set["deadline"] = now.Add(time.Minute)
+		} else {
+			set["status"] = "failed"
+			set["exhausted_at"] = now
+			unset["deadline"] = ""
+			if task["final_retry_at"] != nil {
+				set["status"] = "exhausted"
+			}
+		}
+	}
+	return bson.M{"$set": set, "$unset": unset}
 }

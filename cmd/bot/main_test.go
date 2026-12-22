@@ -118,3 +118,17 @@ func TestPythonParityInvalidPostRunsAfterActiveMessageHandlers(t *testing.T) {
 		t.Fatalf("message handler order must be file -> anime -> batch -> invalid-post: %d, %d, %d, %d", fileAt, animeAt, batchAt, invalidAt)
 	}
 }
+
+func TestCleanupCutoffMissedDays(t *testing.T) {
+	zone := time.FixedZone("IST", 19800)
+	for _, hour := range []int{3, 4, 23} {
+		now := time.Date(2027, 1, 1, hour, 0, 0, 0, zone)
+		want := time.Date(2027, 1, 1, 0, 0, 0, 0, zone)
+		if hour < 4 {
+			want = want.AddDate(0, 0, -1)
+		}
+		if !retryCutoff(now).Equal(want) {
+			t.Fatal(now)
+		}
+	}
+}

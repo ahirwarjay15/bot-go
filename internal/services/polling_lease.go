@@ -114,14 +114,29 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		)
 	}()
 
-	if _, err := bot.DeleteWebhookWithContext(ctx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {
+	// Renew while startup calls are waiting on Telegram too.
+	leaseCtx, cancelLease := context.WithCancelCause(ctx)
+	defer cancelLease(context.Canceled)
+	go func() { cancelLease(renewPollingLease(leaseCtx, db, owner)) }()
+	if client, ok := bot.BotClient.(*NoPreviewBotClient); ok {
+		if err := client.attachLease(leaseCtx, db); err != nil {
+			return err
+		}
+	}
+	if _, err := bot.DeleteWebhookWithContext(leaseCtx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {
 		return err
 	}
 
+	if leaseCtx.Err() != nil {
+		return context.Cause(leaseCtx)
+	}
+	if err := RecoverDeliveries(leaseCtx, db); err != nil {
+		return err
+	}
 	if err := updater.StartPolling(bot, &ext.PollingOpts{
 		DropPendingUpdates: false,
 		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
-			Timeout:        25,
+			Timeout: 25,
 			RequestOpts: &gotgbot.RequestOpts{
 				// gotgbot defaults HTTP requests to 5s; long polling needs a larger HTTP deadline.
 				Timeout: 35 * time.Second,
@@ -136,21 +151,9 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		onStarted[0]()
 	}
 
-	renewCtx, cancelRenew := context.WithCancel(ctx)
-	defer cancelRenew()
-
-	renewErrCh := make(chan error, 1)
-	go func() {
-		renewErrCh <- renewPollingLease(renewCtx, db, owner)
-	}()
-
-	select {
-	case <-ctx.Done():
-		return nil
-	case err := <-renewErrCh:
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return err
-		}
-		return errors.New("Telegram polling lease renewal stopped unexpectedly")
+	<-leaseCtx.Done()
+	if len(onStarted) > 1 && onStarted[1] != nil {
+		onStarted[1]()
 	}
+	return context.Cause(leaseCtx)
 }

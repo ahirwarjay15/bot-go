@@ -362,6 +362,12 @@ func AsSlice(v any) ([]any, bool) {
 		return []any(s), true
 	case []any:
 		return s, true
+	case []bson.M:
+		out := make([]any, len(s))
+		for i, v := range s {
+			out[i] = v
+		}
+		return out, true
 	default:
 		return nil, false
 	}

@@ -437,8 +437,15 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 		ReplyMarkup:        *copyLinkKeyboard(link),
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
 	}); err != nil {
-		cleanupOnFail(err)
-		return nil
+		// A lost edit response does not prove the link was never shown.
+		// Keep the record and source copies valid in either case.
+		slog.Warn("File link edit unconfirmed", "err", err)
+		if !services.IsTelegramBadRequest(err) {
+			return err
+		}
+		if _, sendErr := b.SendMessage(chatID, link, &gotgbot.SendMessageOpts{ReplyMarkup: copyLinkKeyboard(link)}); sendErr != nil {
+			return sendErr
+		}
 	}
 
 	store.Clear(chatID, userID)

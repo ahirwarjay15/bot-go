@@ -321,32 +321,21 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 
 	link := fmt.Sprintf("https://t.me/%s?start=%s", me.Username, tok)
 	kb := copyLinkKeyboard(link)
+	confirmed := false
 	if promptMid > 0 {
-		doneText := fmt.Sprintf("Generating link, please wait...\n\n➛ Total Messages: %d\n➛ Completed: %d\n➛ Remaining: 0", count, count)
-		_, _, _ = editMessageText(b, doneText, &gotgbot.EditMessageTextOpts{
-			ChatId:    msg.Chat.Id,
-			MessageId: promptMid,
-		})
+		_, _, editErr := editMessageText(b, link, &gotgbot.EditMessageTextOpts{ChatId: msg.Chat.Id, MessageId: promptMid, ReplyMarkup: *kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
+		confirmed = editErr == nil
+		if editErr != nil && !services.IsTelegramBadRequest(editErr) {
+			slog.Warn("Batch link edit unconfirmed", "err", editErr)
+			return true
+		}
+	}
+	if !confirmed {
+		if _, err := b.SendMessage(msg.Chat.Id, link, &gotgbot.SendMessageOpts{ReplyMarkup: kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}}); err != nil {
+			return true
+		}
 	}
 	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
-	if promptMid > 0 {
-		if _, _, editErr := editMessageText(b, link, &gotgbot.EditMessageTextOpts{
-			ChatId:             msg.Chat.Id,
-			MessageId:          promptMid,
-			ReplyMarkup:        *kb,
-			LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-		}); editErr != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, link, &gotgbot.SendMessageOpts{
-				ReplyMarkup:        kb,
-				LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-			})
-		}
-	} else {
-		_, _ = b.SendMessage(msg.Chat.Id, link, &gotgbot.SendMessageOpts{
-			ReplyMarkup:        kb,
-			LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-		})
-	}
 	store.Clear(msg.Chat.Id, msg.From.Id)
 	return true
 }

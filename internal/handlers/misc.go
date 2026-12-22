@@ -223,13 +223,13 @@ func HandleInvalidPost(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settin
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		_, sendErr = b.SendAnimation(msg.Chat.Id, gotgbot.InputFileByID(fileID), opts)
+		_, sendErr = b.SendAnimationWithContext(services.CustomContent(bg), msg.Chat.Id, gotgbot.InputFileByID(fileID), opts)
 	} else if photoID, _ := cfg["poster_photo_id"].(string); photoID != "" {
 		opts := &gotgbot.SendPhotoOpts{Caption: text, ParseMode: "HTML"}
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		_, sendErr = b.SendPhoto(msg.Chat.Id, gotgbot.InputFileByID(photoID), opts)
+		_, sendErr = b.SendPhotoWithContext(services.CustomContent(bg), msg.Chat.Id, gotgbot.InputFileByID(photoID), opts)
 	} else {
 		opts := &gotgbot.SendMessageOpts{
 			ParseMode:          "HTML",
@@ -238,7 +238,7 @@ func HandleInvalidPost(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settin
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		_, sendErr = b.SendMessage(msg.Chat.Id, text, opts)
+		_, sendErr = b.SendMessageWithContext(services.CustomContent(bg), msg.Chat.Id, text, opts)
 	}
 
 	if sendErr != nil {
@@ -250,7 +250,7 @@ func HandleInvalidPost(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settin
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		_, _ = b.SendMessage(msg.Chat.Id, text, opts)
+		_, _ = b.SendMessageWithContext(services.CustomContent(bg), msg.Chat.Id, text, opts)
 	}
 	return nil
 }
