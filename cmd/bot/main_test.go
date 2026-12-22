@@ -132,3 +132,24 @@ func TestCleanupCutoffMissedDays(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthReportsInterruptedPollingAndRecovery(t *testing.T) {
+	old := serviceReady.Swap(true)
+	defer serviceReady.Store(old)
+	defer pollFailed.Store(pollFailed.Load())
+	check := func(want int) {
+		resp := httptest.NewRecorder()
+		newHealthHandler()(resp, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if resp.Code != want {
+			t.Errorf("got %d want %d", resp.Code, want)
+		}
+	}
+	pollFailed.Store(true)
+	check(503)
+	pollFailed.Store(false)
+	check(200)
+	recoveringWorkers.Add(1)
+	check(503)
+	recoveringWorkers.Add(-1)
+	check(200)
+}

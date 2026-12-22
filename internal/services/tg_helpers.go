@@ -17,8 +17,9 @@ import (
 // globally on sendMessage and editMessageText (mirroring aiogram DefaultBotProperties).
 type NoPreviewBotClient struct {
 	*gotgbot.BaseBotClient
-	flood    floodGate
-	lifetime context.Context
+	flood        floodGate
+	lifetime     context.Context
+	OnPollResult func(bool)
 }
 
 func NewNoPreviewBotClient() *NoPreviewBotClient {
@@ -29,6 +30,7 @@ func NewNoPreviewBotClient() *NoPreviewBotClient {
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   12, // 10 broadcast recipients plus polling and interactive traffic.
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
@@ -69,7 +71,7 @@ func (c *NoPreviewBotClient) RequestWithContext(
 		if c.lifetime.Err() != nil {
 			return nil, context.Canceled
 		}
-		if ctx.Done() == nil {
+		if ctx == context.Background() {
 			ctx = c.lifetime
 		} else {
 			req, cancel := context.WithCancel(ctx)
@@ -84,9 +86,26 @@ func (c *NoPreviewBotClient) RequestWithContext(
 		gate = &c.flood.pollingGate
 	}
 	return gate.do(ctx, func() (json.RawMessage, error) {
-		return c.BaseBotClient.RequestWithContext(ctx, token, method, params, opts)
+		result, err := c.BaseBotClient.RequestWithContext(ctx, token, method, params, opts)
+		if method == "getUpdates" && c.OnPollResult != nil {
+			if _, limited := RetryAfterSeconds(err); !limited {
+				c.OnPollResult(err == nil)
+			}
+		}
+		if err != nil && token != "" && strings.Contains(err.Error(), token) {
+			return result, redactedError{err, strings.ReplaceAll(err.Error(), token, "[redacted]")}
+		}
+		return result, err
 	})
 }
+
+type redactedError struct {
+	cause   error
+	message string
+}
+
+func (e redactedError) Error() string { return e.message }
+func (e redactedError) Unwrap() error { return e.cause }
 
 var telegramFormattingTags = []string{
 	"<b", "</b", "<strong", "</strong", "<i", "</i", "<em", "</em",

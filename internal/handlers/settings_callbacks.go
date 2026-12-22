@@ -88,6 +88,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	userID := q.From.Id
 
 	pending := store.GetData(chatID, userID)
+	if state := store.GetState(chatID, userID); strings.HasPrefix(state, "AnimeStates:") || strings.HasPrefix(state, "FileStates:") || state == StateShortenerWaitingURL || strings.HasPrefix(state, "BatchState:") {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Finish or cancel the active operation first."})
+		return nil
+	}
 	if fieldStr, _ := pending["field"].(string); fieldStr == "forcejoin_wait_chat" && qMsg != nil {
 		dismissReplyKeyboard(b, qMsg.Chat.Id)
 	}
@@ -139,16 +143,19 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if !found {
 			channels = append(channels, channelID)
 		}
-		_ = PatchSetting(bg, db.DB, "force_join", bson.M{
+		if err := PatchSetting(bg, db.DB, "force_join", bson.M{
 			"channels":          channels,
 			"channels_override": true,
 			"enabled":           len(channels) > 0,
-		}, nil)
+		}, nil); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		title, _ := p["pending_forcejoin_chat_title"].(string)
 		if title == "" {
 			title = strconv.FormatInt(pChatID, 10)
 		}
-		_, _ = db.DB.Collection("settings").UpdateOne(
+		if _, err := db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "force_join_channel", "channel": channelID},
 			bson.M{"$set": bson.M{
@@ -161,7 +168,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				"metadata_cached_at": time.Now().UTC(),
 			}},
 			options.UpdateOne().SetUpsert(true),
-		)
+		); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		var chCfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "force_join_channel", "channel": channelID}).Decode(&chCfg)
 		if chCfg == nil {
@@ -290,11 +300,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if err == nil && idx >= 0 && idx < len(channels) {
 			ch := channels[idx]
 			channels = append(channels[:idx], channels[idx+1:]...)
-			_ = PatchSetting(bg, db.DB, "force_join", bson.M{
+			if err := PatchSetting(bg, db.DB, "force_join", bson.M{
 				"channels":          channels,
 				"channels_override": true,
 				"enabled":           len(channels) > 0,
-			}, nil)
+			}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			CleanupPendingJoinRequestsForChannel(bg, b, db.DB, ch, nil)
 		}
 		RenderForceJoin(bg, b, q, db.DB, settings)
@@ -376,7 +389,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			if links, ok := database.AsSlice(cfg["other_links"]); ok && idx >= 0 && idx < len(links) {
 				next := append(bson.A{}, links[:idx]...)
 				next = append(next, links[idx+1:]...)
-				_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "force_join"}, bson.M{"$set": bson.M{"other_links": next}}, options.UpdateOne().SetUpsert(true))
+				if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "force_join"}, bson.M{"$set": bson.M{"other_links": next}}, options.UpdateOne().SetUpsert(true)); err != nil {
+					_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+					return err
+				}
 				cfg["other_links"] = next
 			}
 		}
@@ -424,7 +440,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 
 	case action == "forcejoin_message_default":
-		_ = PatchSetting(bg, db.DB, "force_join", bson.M{"message": DefaultSettingsForceJoinMessage}, bson.M{"enabled": false, "channels": bson.A{}})
+		if err := PatchSetting(bg, db.DB, "force_join", bson.M{"message": DefaultSettingsForceJoinMessage}, bson.M{"enabled": false, "channels": bson.A{}}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		me, _ := services.GetBotIdentity(b)
 		preview := strings.ReplaceAll(DefaultSettingsForceJoinMessage, "{mention}", userFullName(&q.From))
 		preview = strings.ReplaceAll(preview, "{remaining_count}", "3")
@@ -515,12 +534,15 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			for _, it := range items {
 				next = append(next, bson.M{"type": it.Type, "file_id": it.FileID})
 			}
-			_, _ = db.DB.Collection("settings").UpdateOne(
+			if _, err := db.DB.Collection("settings").UpdateOne(
 				bg,
 				bson.M{"key": "force_join"},
 				bson.M{"$set": bson.M{"media_items": next}, "$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}},
 				options.UpdateOne().SetUpsert(true),
-			)
+			); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			if qMsg != nil {
 				TrackedAnswer(b, store, qMsg.Chat.Id, userID, "✨ Force-join poster removed successfully.", "", nil)
 			}
@@ -549,11 +571,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if err == nil && idx >= 0 && idx < len(channels) {
 			ch := channels[idx]
 			channels = append(channels[:idx], channels[idx+1:]...)
-			_ = PatchSetting(bg, db.DB, "force_join", bson.M{
+			if err := PatchSetting(bg, db.DB, "force_join", bson.M{
 				"channels":          channels,
 				"channels_override": true,
 				"enabled":           len(channels) > 0,
-			}, nil)
+			}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			CleanupPendingJoinRequestsForChannel(bg, b, db.DB, ch, nil)
 		}
 		RenderForceJoin(bg, b, q, db.DB, settings)
@@ -583,7 +608,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		btns := customButtonsSlice(cfg)
 		if err == nil && idx >= 0 && idx < len(btns) {
 			btns = append(btns[:idx], btns[idx+1:]...)
-			_ = PatchSetting(bg, db.DB, "custom_buttons", bson.M{"buttons": btns}, nil)
+			if err := PatchSetting(bg, db.DB, "custom_buttons", bson.M{"buttons": btns}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 		}
 		RenderCustomButtons(bg, b, q, db.DB)
 
@@ -639,7 +667,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 
 	case action == "start_text_default":
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{"text": DefaultSettingsStartText}, bson.M{"enabled": true})
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"text": DefaultSettingsStartText}, bson.M{"enabled": true}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "✨ Successfully Restored to default.", ShowAlert: true})
 		RenderStartText(b, q)
 		return nil
@@ -674,7 +705,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				unsetFields["button_url"] = ""
 				unsetFields["button_enabled"] = ""
 			}
-			_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "start_message"}, bson.M{"$set": bson.M{key: false}, "$unset": unsetFields})
+			if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "start_message"}, bson.M{"$set": bson.M{key: false}, "$unset": unsetFields}); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			RenderStartButton(bg, b, q, db.DB)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
@@ -736,7 +770,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 
 	case action == "start_poster_remove":
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "start_message"}, bson.M{"$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}}, options.UpdateOne().SetUpsert(true))
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "start_message"}, bson.M{"$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		if qMsg != nil {
 			TrackedAnswer(b, store, qMsg.Chat.Id, userID, "✨ Successfully removed your bot start poster.", "", nil)
 		}
@@ -752,7 +789,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if v, ok := cfg["about_enabled"].(bool); ok {
 			cur = v
 		}
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{"about_enabled": !cur}, bson.M{"enabled": true, "text": DefaultSettingsStartText})
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"about_enabled": !cur}, bson.M{"enabled": true, "text": DefaultSettingsStartText}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderStart(bg, b, q, db.DB)
 
 	case action == "auto":
@@ -763,18 +803,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
 		curEn, _ := cfg["enabled"].(bool)
 		if !curEn {
-			_, _ = db.DB.Collection("settings").UpdateOne(
-				bg,
-				bson.M{"key": "auto_delete", "channel": bson.M{"$exists": false}},
-				bson.M{"$set": bson.M{"key": "auto_delete", "enabled": true, "minutes": 5, "notice": DefaultSettingsNotice}},
-				options.UpdateOne().SetUpsert(true),
-			)
-			_, _ = db.DB.Collection("settings").UpdateOne(
-				bg,
-				bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}},
-				bson.M{"$set": bson.M{"key": "after_delete", "enabled": false, "text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}},
-				options.UpdateOne().SetUpsert(true),
-			)
+			_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": true}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice})
+			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
 		} else {
 			var afterCfg bson.M
 			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}}).Decode(&afterCfg)
@@ -796,13 +826,22 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				"callback_button_enabled": cbEn,
 				"callback_button_text":    cbText,
 			}
-			_, _ = db.DB.Collection("tasks").UpdateMany(
+			if _, err := db.DB.Collection("tasks").UpdateMany(
 				bg,
 				bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}},
 				bson.M{"$set": bson.M{"after_delete_snapshot": snapshot}},
-			)
-			_, _ = db.DB.Collection("settings").DeleteOne(bg, bson.M{"key": "auto_delete", "channel": bson.M{"$exists": false}})
-			_, _ = db.DB.Collection("settings").DeleteOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}})
+			); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
+			if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": false}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
+			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 		}
 		RenderAuto(bg, b, q, db.DB)
 
@@ -820,7 +859,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				break
 			}
 		}
-		_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"minutes": nextVal}, bson.M{"enabled": false, "notice": DefaultSettingsNotice})
+		if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"minutes": nextVal}, bson.M{"enabled": false, "notice": DefaultSettingsNotice}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderAutoTime(bg, b, q, db.DB)
 
 	case action == "auto_message":
@@ -835,7 +877,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
 		key := fmt.Sprintf("button%s_enabled", idx)
 		if en, _ := cfg[key].(bool); en {
-			_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{key: false}, bson.M{"enabled": false, "minutes": 5, "notice": DefaultSettingsNotice})
+			if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{key: false}, bson.M{"enabled": false, "minutes": 5, "notice": DefaultSettingsNotice}); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			RenderAutoButtons(bg, b, q, db.DB)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
@@ -865,8 +910,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 
 	case action == "auto_message_default":
-		_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": DefaultSettingsNotice}, bson.M{"enabled": false, "minutes": 5})
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "auto_delete"}, bson.M{"$unset": bson.M{"notice_entities": ""}})
+		if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": DefaultSettingsNotice}, bson.M{"enabled": false, "minutes": 5}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "auto_delete"}, bson.M{"$unset": bson.M{"notice_entities": ""}}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
 		defText := strings.ReplaceAll(DefaultSettingsNotice, "{auto_delete_time}", TimeWords(getAutoDeleteMinutesInt(cfg)))
@@ -909,19 +960,20 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				"callback_button_enabled": cbEn,
 				"callback_button_text":    cbText,
 			}
-			_, _ = db.DB.Collection("tasks").UpdateMany(
+			if _, err := db.DB.Collection("tasks").UpdateMany(
 				bg,
 				bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}},
 				bson.M{"$set": bson.M{"after_delete_snapshot": snapshot}},
-			)
-			_, _ = db.DB.Collection("settings").DeleteOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}})
+			); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
+			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, nil); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 		} else {
-			_, _ = db.DB.Collection("settings").UpdateOne(
-				bg,
-				bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}},
-				bson.M{"$set": bson.M{"key": "after_delete", "enabled": true, "text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}},
-				options.UpdateOne().SetUpsert(true),
-			)
+			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": true}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
 		}
 		RenderAfter(bg, b, q, db.DB)
 
@@ -929,11 +981,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}}).Decode(&cfg)
 		if en, _ := cfg["callback_button_enabled"].(bool); en {
-			_, _ = db.DB.Collection("settings").UpdateOne(
+			if _, err := db.DB.Collection("settings").UpdateOne(
 				bg,
 				bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}},
 				bson.M{"$set": bson.M{"callback_button_enabled": false}, "$unset": bson.M{"callback_button_text": ""}},
-			)
+			); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			RenderAfter(bg, b, q, db.DB)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
@@ -971,7 +1026,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "invalid_post"}).Decode(&cfg)
 		cur, _ := cfg["enabled"].(bool)
-		_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"enabled": !cur}, bson.M{"text": DefaultInvalid, "about_enabled": false})
+		if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"enabled": !cur}, bson.M{"text": DefaultInvalid, "about_enabled": false}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderInvalid(bg, b, q, db.DB)
 
 	case action == "invalid_text":
@@ -1017,7 +1075,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 
 	case action == "invalid_text_default":
-		_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": DefaultInvalid}, bson.M{"enabled": true, "about_enabled": false})
+		if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": DefaultInvalid}, bson.M{"enabled": true, "about_enabled": false}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "✨ Successfully Restored to default.", ShowAlert: true})
 		RenderInvalidText(b, q)
 		return nil
@@ -1053,7 +1114,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				unsetFields["button_text"] = ""
 				unsetFields["button_url"] = ""
 			}
-			_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "invalid_post"}, bson.M{"$set": bson.M{key: false}, "$unset": unsetFields}, options.UpdateOne().SetUpsert(true))
+			if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "invalid_post"}, bson.M{"$set": bson.M{key: false}, "$unset": unsetFields}, options.UpdateOne().SetUpsert(true)); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			RenderInvalidButton(bg, b, q, db.DB)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
@@ -1115,7 +1179,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 
 	case action == "poster_remove":
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "invalid_post"}, bson.M{"$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}}, options.UpdateOne().SetUpsert(true))
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "invalid_post"}, bson.M{"$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		if qMsg != nil {
 			TrackedAnswer(b, store, qMsg.Chat.Id, userID, "✨ Successfully removed your bot Invalid Message poster.", "", nil)
 		}
@@ -1128,7 +1195,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "invalid_post"}).Decode(&cfg)
 		cur, _ := cfg["about_enabled"].(bool)
-		_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"about_enabled": !cur}, bson.M{"enabled": false})
+		if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"about_enabled": !cur}, bson.M{"enabled": false}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderInvalid(bg, b, q, db.DB)
 
 	case action == "forcejoin_animation" || action == "animation_mode":
@@ -1138,7 +1208,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&cfg)
 		if s, _ := cfg["file_animation_text"].(string); s != "" {
-			_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$unset": bson.M{"file_animation_text": ""}})
+			if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$unset": bson.M{"file_animation_text": ""}}); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+				return err
+			}
 			RenderAnimation(bg, b, q, db.DB)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
@@ -1171,7 +1244,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		cfg := NormalizeAnimationConfig(raw)
 		cur, _ := cfg["mode"].(string)
 		nextMode := NextAnimationMode(cur)
-		_, _ = db.DB.Collection("settings").UpdateOne(
+		if _, err := db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "animation"},
 			bson.M{
@@ -1179,7 +1252,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				"$unset": bson.M{"prefix": "", "prefix_enabled": "", "frames_enabled": ""},
 			},
 			options.UpdateOne().SetUpsert(true),
-		)
+		); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderAnimation(bg, b, q, db.DB)
 
 	case action == "animation_speed":
@@ -1189,7 +1265,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		speed, _ := cfg["speed"].(float64)
 		steps := int(math.Round((speed - 0.20) / 0.05))
 		nextSpeed := math.Round((0.20+float64((steps+1)%17)*0.05)*100) / 100
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"speed": nextSpeed}}, options.UpdateOne().SetUpsert(true))
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"speed": nextSpeed}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderAnimation(bg, b, q, db.DB)
 
 	case action == "shortener":
@@ -1203,7 +1282,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 
 	case action == "shortener_remove":
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "shortener"}, bson.M{"$set": bson.M{"enabled": false}, "$unset": bson.M{"token": ""}})
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "shortener"}, bson.M{"$set": bson.M{"enabled": false}, "$unset": bson.M{"token": ""}}); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		RenderShortener(bg, b, q, db.DB)
 
 	case action == "mods":

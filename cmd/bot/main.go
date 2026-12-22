@@ -30,9 +30,11 @@ import (
 )
 
 var (
-	serviceReady  atomic.Bool
-	databaseReady atomic.Bool
-	pollingReady  atomic.Bool
+	serviceReady      atomic.Bool
+	databaseReady     atomic.Bool
+	pollingReady      atomic.Bool
+	pollFailed        atomic.Bool
+	recoveringWorkers atomic.Int32
 )
 
 func parseLogLevel(raw string) slog.Level {
@@ -51,7 +53,7 @@ func parseLogLevel(raw string) slog.Level {
 func newHealthHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if !serviceReady.Load() {
+		if !serviceReady.Load() || pollFailed.Load() || recoveringWorkers.Load() != 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"status":  "starting",
@@ -97,6 +99,9 @@ func retryDatabaseConnect(ctx context.Context, connect func(context.Context) err
 		if err := connect(ctx); err == nil {
 			return nil
 		} else {
+			if errors.Is(err, database.ErrLegacyStorage) {
+				return err
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -144,14 +149,17 @@ func superviseWorker(ctx context.Context, name string, restartDelay time.Duratio
 		} else {
 			slog.Error("Background worker exited unexpectedly; restarting", "worker", name, "restart_delay", restartDelay)
 		}
+		recoveringWorkers.Add(1)
 		timer := time.NewTimer(restartDelay)
 		restartDelay = min(5*time.Minute, restartDelay*2)
 		select {
 		case <-ctx.Done():
+			recoveringWorkers.Add(-1)
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
+		recoveringWorkers.Add(-1)
 	}
 }
 
@@ -257,6 +265,9 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 
 	// Group 1: Callback queries
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("anime:"), func(b *gotgbot.Bot, ctx *ext.Context) error {
+		if q := ctx.CallbackQuery; q != nil && services.IsOwner(q.From.Id, settings) {
+			defer store.LockOwner(q.From.Id)()
+		}
 		return bothandlers.HandleAnimeCallback(b, ctx, settings, db, store)
 	}), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Equal("afterdelete:remove"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -275,6 +286,9 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		return bothandlers.HandleForceJoinCheck(b, ctx, settings, db)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("file:"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
+		if q := ctx.CallbackQuery; q != nil && services.IsOwner(q.From.Id, settings) {
+			defer store.LockOwner(q.From.Id)()
+		}
 		return bothandlers.HandleFileCallback(b, ctx, settings, db, store)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Equal("stats:show"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -284,6 +298,9 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		return bothandlers.HandleStatsCallback(b, ctx, settings, db)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("settings:"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
+		if q := ctx.CallbackQuery; q != nil && services.IsOwner(q.From.Id, settings) {
+			defer store.LockOwner(q.From.Id)()
+		}
 		return bothandlers.HandleSettingsCallback(b, ctx, settings, db, store)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("broadcast:"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -324,6 +341,15 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			cmd = strings.ToLower(strings.TrimPrefix(strings.SplitN(first, "@", 2)[0], "/"))
 		}
 
+		if msg.From != nil && services.IsOwner(msg.From.Id, settings) {
+			defer store.LockOwner(msg.From.Id)()
+			if running, _ := store.GetData(msg.Chat.Id, msg.From.Id)["generation_running"].(bool); running && cmd != "start" {
+				if cmd != "" {
+					_, _ = b.SendMessage(msg.Chat.Id, "Anime link generation is still running.", nil)
+				}
+				return nil
+			}
+		}
 		if cmd == "start" {
 			return bothandlers.HandleStartCommand(b, ctx, settings, db, store)
 		}
@@ -469,7 +495,10 @@ func main() {
 	})))
 	slog.Info("Starting bot")
 
-	bot, err := gotgbot.NewBot(settings.BotToken, &gotgbot.BotOpts{BotClient: services.NewNoPreviewBotClient()})
+	client := services.NewNoPreviewBotClient()
+	client.OnPollResult = func(ok bool) { pollFailed.Store(!ok) }
+	// RunPollingWithLease validates getMe after loading the durable retry deadline.
+	bot, err := gotgbot.NewBot(settings.BotToken, &gotgbot.BotOpts{BotClient: client, DisableTokenCheck: true})
 	if err != nil {
 		slog.Error("Failed to initialize Telegram bot", "err", err)
 		os.Exit(1)

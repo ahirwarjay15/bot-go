@@ -36,17 +36,9 @@ func batchSessionToken() string {
 }
 
 func scheduleBatchSessionExpiry(store *fsm.MemoryStorage, chatID, userID int64, token string) {
-	go func() {
-		time.Sleep(BatchSessionTimeout)
-		data := store.GetData(chatID, userID)
-		if t, _ := data["session_token"].(string); t != token {
-			return
-		}
-		lastAct, _ := data["last_activity_at"].(time.Time)
-		if time.Since(lastAct) >= BatchSessionTimeout {
-			store.Clear(chatID, userID)
-		}
-	}()
+	time.AfterFunc(BatchSessionTimeout, func() {
+		store.ExpireBatch(chatID, userID, token, BatchSessionTimeout)
+	})
 }
 
 func touchBatchSession(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.MemoryStorage) bool {
@@ -220,16 +212,19 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 			return true
 		}
 		data := store.GetData(msg.Chat.Id, msg.From.Id)
+		prompt, sendErr := b.SendMessage(msg.Chat.Id,
+			"<i>Forward the batch last message from the Database Channel or another channel where the bot is an Admin <b><i>(with forward tag)..</i></b> or send its message link.</i>",
+			&gotgbot.SendMessageOpts{ParseMode: "HTML"},
+		)
+		if sendErr != nil || prompt == nil {
+			return true
+		}
 		store.UpdateData(msg.Chat.Id, msg.From.Id, map[string]any{
 			"first_source_chat_id": firstChatID,
 			"first_message_id":     firstID,
 		})
 		store.SetState(msg.Chat.Id, msg.From.Id, StateBatchWaitingLast)
-		prompt, _ := b.SendMessage(msg.Chat.Id,
-			"<i>Forward the batch last message from the Database Channel or another channel where the bot is an Admin <b><i>(with forward tag)..</i></b> or send its message link.</i>",
-			&gotgbot.SendMessageOpts{ParseMode: "HTML"},
-		)
-		if prompt != nil {
+		{
 			store.UpdateData(msg.Chat.Id, msg.From.Id, map[string]any{"prompt_message_id": prompt.MessageId})
 			if oldMid, ok := database.ToInt64(data["prompt_message_id"]); ok && oldMid != prompt.MessageId {
 				safeDeleteMessage(b, msg.Chat.Id, oldMid)

@@ -401,8 +401,14 @@ func PatchSetting(ctx context.Context, db *mongo.Database, key string, values, d
 		setDoc[k] = v
 	}
 	update := bson.M{"$set": setDoc}
-	if len(defaults) > 0 {
-		update["$setOnInsert"] = defaults
+	insert := bson.M{}
+	for key, value := range defaults {
+		if _, exists := setDoc[key]; !exists {
+			insert[key] = value
+		}
+	}
+	if len(insert) > 0 {
+		update["$setOnInsert"] = insert
 	}
 	_, err := db.Collection("settings").UpdateOne(
 		ctx,

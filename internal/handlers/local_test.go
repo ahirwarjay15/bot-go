@@ -1,0 +1,192 @@
+//go:build integration
+
+package handlers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
+	"github.com/ahirwarjay15/bot-go/internal/config"
+	"github.com/ahirwarjay15/bot-go/internal/database"
+	"github.com/ahirwarjay15/bot-go/internal/services"
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+func TestLocalDeliveryAndWorkers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	source := int64(-10000001)
+	cfg := &config.Settings{MongoDBURI: "mongodb://127.0.0.1:27099/?replicaSet=local", MongoDBDBName: "fixture_" + bson.NewObjectID().Hex(), SourceChannelID: &source}
+	db := database.NewDatabase(cfg, true, false)
+	if err := db.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	defer db.DB.Drop(context.Background())
+	for _, tc := range []struct {
+		key          string
+		sent, failed int
+		cause        error
+		retry        bool
+	}{
+		{"done", 2, 0, nil, false}, {"partial", 1, 1, nil, false}, {"unknown", 0, 1, context.DeadlineExceeded, false}, {"failed", 0, 1, nil, true},
+	} {
+		if ok, e := services.ClaimDeliveryRequest(ctx, db.DB, tc.key, 15, "fixture"); !ok || e != nil {
+			t.Fatal(e)
+		}
+		if e := services.FinishDeliveryRequest(ctx, db.DB, tc.key, tc.sent, tc.failed, tc.cause); e != nil {
+			t.Fatal(e)
+		}
+		if ok, e := services.ClaimDeliveryRequest(ctx, db.DB, tc.key, 15, "fixture"); ok != tc.retry || e != nil {
+			t.Fatal(tc.key, e, ok)
+		}
+	}
+	var mu sync.Mutex
+	requests := []string{}
+	count := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		mu.Lock()
+		defer mu.Unlock()
+		requests = append(requests, method+":"+r.FormValue("from_chat_id")+":"+r.FormValue("message_id"))
+		count[method]++
+		if method == "pinChatMessage" && count[method] == 1 {
+			w.WriteHeader(429)
+			io.WriteString(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":1}}`)
+			return
+		}
+		if method == "copyMessage" && r.FormValue("message_id") == "99" {
+			io.WriteString(w, `{"ok":false,"error_code":400,"description":"not found"}`)
+			return
+		}
+		v := "true"
+		if method == "copyMessage" || method == "sendMessage" || method == "editMessageText" {
+			v = fmt.Sprintf(`{"message_id":%d,"chat":{"id":15,"type":"private"}}`, len(requests)+200)
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":%s}`, v)
+	}))
+	defer srv.Close()
+	client := services.NewNoPreviewBotClient()
+	client.DefaultRequestOpts = &gotgbot.RequestOpts{APIURL: srv.URL}
+	bot := &gotgbot.Bot{User: gotgbot.User{Id: 1, Username: "FixtureBot"}, Token: "1:TEST", BotClient: client}
+	for _, f := range []struct {
+		doc       bson.M
+		n, failed int
+	}{
+		{bson.M{"id": "5", "buttons": bson.A{"5|1|0|Saved|https://example.org|P"}}, 1, 0},
+		{bson.M{"source_chat_id": -105, "source_message_id": 7}, 1, 0},
+		{bson.M{"chat": -106, "id": "8,99,10"}, 2, 1},
+		{bson.M{"items": bson.A{bson.M{"source_message_id": 11, "source_chat_id": -108}, bson.M{"source_message_id": 12}}}, 2, 0},
+	} {
+		n, failed, err := DeliverPayload(ctx, bot, db, cfg, 15, "AbC1234abcdefghijklmno", f.doc, "")
+		if err != nil || n != f.n || failed != f.failed {
+			t.Fatalf("delivery = %d/%d %v", n, failed, err)
+		}
+	}
+	mu.Lock()
+	actual := strings.Join(requests, " ")
+	mu.Unlock()
+	if actual != "copyMessage:-10000001:5 copyMessage:-105:7 copyMessage:-106:8 copyMessage:-106:99 copyMessage:-106:10 copyMessage:-108:11 copyMessage:-10000001:12" {
+		t.Fatal(actual)
+	}
+	for _, key := range []string{"auto_delete", "after_delete"} {
+		if err := PatchSetting(ctx, db.DB, key, bson.M{"enabled": true, "minutes": 5}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, _, err := DeliverPayload(ctx, bot, db, cfg, 15, "AbC1234abcdefghijklmno", bson.M{"id": "16"}, "fixture")
+	if n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	tasks := db.DB.Collection("tasks")
+	var task bson.M
+	if err := tasks.FindOne(ctx, bson.M{"status": "pending"}).Decode(&task); err != nil {
+		t.Fatal(err)
+	}
+	if len(services.StoredMessageIDs(task["message_ids"])) != 1 || task["notice_message_id"] == nil {
+		t.Fatal(task)
+	}
+	_, err = tasks.UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "failed", "retry_count": 3, "exhausted_at": time.Now().Add(-96 * time.Hour)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int64{1, 0} {
+		n, err := services.RetryExhaustedAutoDeleteTasks(ctx, db.DB, bot, time.Now().Add(-24*time.Hour))
+		if n != want || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if _, err := db.DB.Collection("users").InsertOne(ctx, bson.M{"id": "15,16,17"}); err != nil {
+		t.Fatal(err)
+	}
+	workerCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 2)
+	go func() { done <- services.RunTaskWorker(workerCtx, bot, db.DB) }()
+	go func() { done <- RunBroadcastWorker(workerCtx, bot, db.DB) }()
+	wait := func(fn func() bool) {
+		t.Helper()
+		for !fn() {
+			select {
+			case err := <-done:
+				t.Fatal(err)
+			case <-ctx.Done():
+				t.Fatal("worker timeout")
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+	wait(func() bool { n, e := tasks.CountDocuments(ctx, bson.M{}); return e == nil && n == 0 })
+	drafts := db.DB.Collection("broadcast_drafts")
+	if _, err := drafts.InsertOne(ctx, bson.M{"status": "queued", "admin_id": 1, "chat_id": 1, "message_id": 23, "report_chat_id": 1, "report_message_id": 27, "pin_after_send": true}); err != nil {
+		t.Fatal(err)
+	}
+	wait(func() bool { n, e := drafts.CountDocuments(ctx, bson.M{}); return e == nil && n == 0 })
+	stop()
+	for range 2 {
+		if err := <-done; !errors.Is(err, context.Canceled) && !strings.Contains(fmt.Sprint(err), "context canceled") {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if count["copyMessage"] != 11 || count["pinChatMessage"] != 4 || count["deleteMessages"] != 1 || count["editMessageText"] != 2 {
+		t.Fatal(requests)
+	}
+	if strings.Index(strings.Join(requests, " "), "deleteMessages") > strings.Index(strings.Join(requests, " "), "editMessageText") {
+		t.Fatal(requests)
+	}
+}
+
+func TestLocalLegacyProtection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cfg := &config.Settings{MongoDBURI: "mongodb://127.0.0.1:27099/?replicaSet=local", MongoDBDBName: "fixture_" + bson.NewObjectID().Hex()}
+	db := database.NewDatabase(cfg, true, false)
+	if err := db.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	defer db.DB.Drop(context.Background())
+	users := db.DB.Collection("users")
+	if _, err := users.InsertOne(ctx, bson.M{"user_id": 11, "banned": true, "sentinel": "untouched"}); err != nil {
+		t.Fatal(err)
+	}
+	other := database.NewDatabase(cfg, true, false)
+	defer other.Close(context.Background())
+	if err := other.Connect(ctx); !errors.Is(err, database.ErrLegacyStorage) {
+		t.Fatal(err)
+	}
+	if err := users.FindOne(ctx, bson.M{"user_id": 11, "banned": true, "sentinel": "untouched"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+}

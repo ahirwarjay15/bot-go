@@ -130,7 +130,10 @@ func HandleButtonSettingsReplyKeyboard(b *gotgbot.Bot, ctx *ext.Context, setting
 			if isStart {
 				defs = bson.M{"enabled": true, "text": DefaultSettingsStartText}
 			}
-			_ = PatchSetting(bg, db.DB, cfgKey, bson.M{key: false}, defs)
+			if err := PatchSetting(bg, db.DB, cfgKey, bson.M{key: false}, defs); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 			pData := store.GetData(msg.Chat.Id, msg.From.Id)
 			pChat, _ := database.ToInt64(pData["button_panel_chat_id"])
 			pMid, _ := database.ToInt64(pData["button_panel_message_id"])
@@ -381,12 +384,15 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 
 		channels = append(channels, channelID)
-		_ = PatchSetting(bg, db.DB, "force_join", bson.M{
+		if err := PatchSetting(bg, db.DB, "force_join", bson.M{
 			"channels":          channels,
 			"channels_override": true,
 			"enabled":           len(channels) > 0,
-		}, nil)
-		_, _ = db.DB.Collection("settings").UpdateOne(
+		}, nil); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
+		if _, err := db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "force_join_channel", "channel": channelID},
 			bson.M{"$set": bson.M{
@@ -399,7 +405,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 				"metadata_cached_at": time.Now().UTC(),
 			}},
 			options.UpdateOne().SetUpsert(true),
-		)
+		); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, curData)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		dismissReplyKeyboard(b, chatID)
@@ -456,7 +465,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 		pendingText, _ := prev["custom_button_pending_text"].(string)
 		btns = append(btns, bson.M{"text": pendingText, "url": normalized})
-		_ = PatchSetting(bg, db.DB, "custom_buttons", bson.M{"buttons": btns}, nil)
+		if err := PatchSetting(bg, db.DB, "custom_buttons", bson.M{"buttons": btns}, nil); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveInputPrompt(b, prev)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		if pChat, ok1 := database.ToInt64(prev["custom_panel_chat_id"]); ok1 && pChat != 0 {
@@ -480,7 +492,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 		pChat, _ := database.ToInt64(data["animation_panel_chat_id"])
 		pMid, _ := database.ToInt64(data["animation_panel_message_id"])
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"file_animation_text": FormattedInputText(msg, value)}}, options.UpdateOne().SetUpsert(true))
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"file_animation_text": FormattedInputText(msg, value)}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		ClearStatePreservingPrompts(store, chatID, userID)
 		RefreshAnimationPanel(bg, b, pChat, pMid, db.DB)
 		TrackedAnswer(b, store, chatID, userID, "✨ Blink text saved and enabled.", "", nil)
@@ -498,7 +513,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			var raw bson.M
 			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&raw)
 			animCfg := NormalizeAnimationConfig(raw)
-			_, _ = db.DB.Collection("settings").UpdateOne(
+			if _, err := db.DB.Collection("settings").UpdateOne(
 				bg,
 				bson.M{"key": "animation"},
 				bson.M{
@@ -512,7 +527,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 					"$unset": bson.M{"prefix": "", "prefix_enabled": "", "frames_enabled": ""},
 				},
 				options.UpdateOne().SetUpsert(true),
-			)
+			); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 			var savedRaw bson.M
 			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&savedRaw)
 			savedCfg := NormalizeAnimationConfig(savedRaw)
@@ -605,7 +623,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			item["button_text"] = btnTxt
 		}
 		links = append(links, item)
-		_, _ = db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "force_join"}, bson.M{"$set": bson.M{"other_links": links}}, options.UpdateOne().SetUpsert(true))
+		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "force_join"}, bson.M{"$set": bson.M{"other_links": links}}, options.UpdateOne().SetUpsert(true)); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, pending)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		pChat, _ := database.ToInt64(pending["forcejoin_panel_chat_id"])
@@ -635,14 +656,20 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 	}
 
 	if field == "forcejoin_message" {
-		_ = PatchSetting(bg, db.DB, "force_join", bson.M{"message": FormattedInputText(msg, value)}, nil)
+		if err := PatchSetting(bg, db.DB, "force_join", bson.M{"message": FormattedInputText(msg, value)}, nil); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		FinishInputPanel(b, msg, store, "FORCE SUB CAPTION")
 		ClearStatePreservingPrompts(store, chatID, userID)
 		return true
 	}
 
 	if field == "forcejoin_verify_text" {
-		_ = PatchSetting(bg, db.DB, "force_join", bson.M{"verify_text": value}, nil)
+		if err := PatchSetting(bg, db.DB, "force_join", bson.M{"verify_text": value}, nil); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		ClearStatePreservingPrompts(store, chatID, userID)
 		TrackedAnswer(b, store, chatID, userID, "✨ Successfully updated verification button text.", "", nil)
 		return true
@@ -685,12 +712,15 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		for _, it := range items {
 			bsonItems = append(bsonItems, bson.M{"type": it.Type, "file_id": it.FileID})
 		}
-		_, _ = db.DB.Collection("settings").UpdateOne(
+		if _, err := db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "force_join"},
 			bson.M{"$set": bson.M{"media_items": bsonItems}, "$unset": bson.M{"poster_file_id": "", "poster_photo_id": ""}},
 			options.UpdateOne().SetUpsert(true),
-		)
+		); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		pChat, _ := database.ToInt64(data["panel_chat_id"])
 		pMid, _ := database.ToInt64(data["panel_message_id"])
 		ClearStatePreservingPrompts(store, chatID, userID)
@@ -711,9 +741,15 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 
 	if field == "start_poster" {
 		if msg.Animation != nil {
-			_ = PatchSetting(bg, db.DB, "start_message", bson.M{"poster_file_id": msg.Animation.FileId, "poster_photo_id": nil}, bson.M{"enabled": true})
+			if err := PatchSetting(bg, db.DB, "start_message", bson.M{"poster_file_id": msg.Animation.FileId, "poster_photo_id": nil}, bson.M{"enabled": true}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 		} else if len(msg.Photo) > 0 {
-			_ = PatchSetting(bg, db.DB, "start_message", bson.M{"poster_photo_id": msg.Photo[len(msg.Photo)-1].FileId, "poster_file_id": nil}, bson.M{"enabled": true})
+			if err := PatchSetting(bg, db.DB, "start_message", bson.M{"poster_photo_id": msg.Photo[len(msg.Photo)-1].FileId, "poster_file_id": nil}, bson.M{"enabled": true}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 		} else {
 			TrackedAnswer(b, store, chatID, userID, "Only GIFs and images are supported. Send a photo or GIF.", "", nil)
 			return true
@@ -730,9 +766,15 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 
 	if field == "poster" {
 		if msg.Animation != nil {
-			_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"poster_file_id": msg.Animation.FileId, "poster_photo_id": nil}, bson.M{"enabled": false})
+			if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"poster_file_id": msg.Animation.FileId, "poster_photo_id": nil}, bson.M{"enabled": false}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 		} else if len(msg.Photo) > 0 {
-			_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"poster_photo_id": msg.Photo[len(msg.Photo)-1].FileId, "poster_file_id": nil}, bson.M{"enabled": false})
+			if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"poster_photo_id": msg.Photo[len(msg.Photo)-1].FileId, "poster_file_id": nil}, bson.M{"enabled": false}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 		} else {
 			TrackedAnswer(b, store, chatID, userID, "Only GIFs and images are supported. Send a photo or GIF.", "", nil)
 			return true
@@ -768,11 +810,14 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		idx := strings.Split(field, "_")[2]
 		prev := store.GetData(chatID, userID)
 		btnTxt, _ := prev["button_text"].(string)
-		_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{
+		if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{
 			fmt.Sprintf("button%s_text", idx):    btnTxt,
 			fmt.Sprintf("button%s_url", idx):     norm,
 			fmt.Sprintf("button%s_enabled", idx): true,
-		}, bson.M{"enabled": false, "minutes": 5, "notice": DefaultSettingsNotice})
+		}, bson.M{"enabled": false, "minutes": 5, "notice": DefaultSettingsNotice}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		pChat, _ := database.ToInt64(prev["panel_chat_id"])
 		pMid, _ := database.ToInt64(prev["panel_message_id"])
 		RefreshAutoButtonPanel(bg, b, pChat, pMid, db.DB)
@@ -801,11 +846,14 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		idx := strings.Split(field, "_")[2]
 		prev := store.GetData(chatID, userID)
 		btnTxt, _ := prev["button_text"].(string)
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{
 			fmt.Sprintf("button%s_text", idx):    btnTxt,
 			fmt.Sprintf("button%s_url", idx):     norm,
 			fmt.Sprintf("button%s_enabled", idx): true,
-		}, bson.M{"enabled": true, "text": DefaultSettingsStartText})
+		}, bson.M{"enabled": true, "text": DefaultSettingsStartText}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, prev)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		pChat, _ := database.ToInt64(prev["panel_chat_id"])
@@ -837,11 +885,14 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		idx := strings.Split(field, "_")[2]
 		prev := store.GetData(chatID, userID)
 		btnTxt, _ := prev["button_text"].(string)
-		_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{
+		if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{
 			fmt.Sprintf("button%s_text", idx):    btnTxt,
 			fmt.Sprintf("button%s_url", idx):     value,
 			fmt.Sprintf("button%s_enabled", idx): true,
-		}, bson.M{"enabled": true})
+		}, bson.M{"enabled": true}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, prev)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		pChat, _ := database.ToInt64(prev["panel_chat_id"])
@@ -854,7 +905,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 
 	switch field {
 	case "start_text":
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": true})
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": true}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, data)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		if pChat, ok1 := database.ToInt64(data["panel_chat_id"]); ok1 && pChat != 0 {
@@ -871,7 +925,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return true
 
 	case "start_button_text":
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{"button_text": value, "button_enabled": true}, bson.M{"enabled": true, "text": DefaultSettingsStartText, "button_url": "", "about_enabled": true})
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"button_text": value, "button_enabled": true}, bson.M{"enabled": true, "text": DefaultSettingsStartText, "button_url": "", "about_enabled": true}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		TrackedAnswer(b, store, chatID, userID, "✨ Successfully updated start message button text.", "", nil)
 
 	case "start_button_link":
@@ -880,7 +937,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			TrackedAnswer(b, store, chatID, userID, "Button link must be a valid http/https URL.", "", nil)
 			return true
 		}
-		_ = PatchSetting(bg, db.DB, "start_message", bson.M{"button_url": value, "button_enabled": true}, bson.M{"enabled": true, "button_text": "", "button_url": ""})
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"button_url": value, "button_enabled": true}, bson.M{"enabled": true, "button_text": "", "button_url": ""}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		TrackedAnswer(b, store, chatID, userID, "✨ Successfully updated start message button link.", "", nil)
 
 	case "auto_notice":
@@ -915,16 +975,25 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			}
 			entDocs = append(entDocs, doc)
 		}
-		_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": noticeText, "notice_entities": entDocs}, bson.M{"enabled": false, "minutes": 5})
+		if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": noticeText, "notice_entities": entDocs}, bson.M{"enabled": false, "minutes": 5}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		TrackedAnswer(b, store, chatID, userID, "✨ Auto-delete message updated successfully.", "", nil)
 
 	case "after_text_message", "after_text_button":
 		var successTxt string
 		if field == "after_text_message" {
-			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": false, "button_text": DefaultSettingsAfterButton})
+			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": false, "button_text": DefaultSettingsAfterButton}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 			successTxt = "✨ After Delete message text updated successfully."
 		} else {
-			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"button_text": value}, bson.M{"enabled": false, "text": DefaultSettingsAfterText})
+			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"button_text": value}, bson.M{"enabled": false, "text": DefaultSettingsAfterText}); err != nil {
+				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+				return true
+			}
 			successTxt = "✨ After Delete button text updated successfully."
 		}
 		RemoveTemporaryPrompts(b, data)
@@ -941,12 +1010,15 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return true
 
 	case "after_callback_button_text":
-		_, _ = db.DB.Collection("settings").UpdateOne(
+		if _, err := db.DB.Collection("settings").UpdateOne(
 			bg,
 			bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}},
 			bson.M{"$set": bson.M{"key": "after_delete", "callback_button_text": value, "callback_button_enabled": true}},
 			options.UpdateOne().SetUpsert(true),
-		)
+		); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, data)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		pChat, _ := database.ToInt64(data["panel_chat_id"])
@@ -961,7 +1033,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return true
 
 	case "invalid_text":
-		_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": true, "about_enabled": false})
+		if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": FormattedInputText(msg, value)}, bson.M{"enabled": true, "about_enabled": false}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		RemoveTemporaryPrompts(b, data)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		if pChat, ok1 := database.ToInt64(data["panel_chat_id"]); ok1 && pChat != 0 {
@@ -993,7 +1068,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		if bt, _ := prev["button_text"].(string); bt != "" {
 			vals["button_text"] = bt
 		}
-		_ = PatchSetting(bg, db.DB, "invalid_post", vals, bson.M{"enabled": false})
+		if err := PatchSetting(bg, db.DB, "invalid_post", vals, bson.M{"enabled": false}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return true
+		}
 		TrackedAnswer(b, store, chatID, userID, "✨ Successfully updated invalid item button link.", "", nil)
 
 	case "shortener_url":
@@ -1107,8 +1185,11 @@ func HandleSetStart(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings,
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setstart on|off", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultSettingsStartText, "button_enabled": false, "button_text": "", "button_url": "", "about_enabled": true})
-	_, _ = b.SendMessage(msg.Chat.Id, "Start setting updated.", nil)
+	if err := PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultSettingsStartText, "button_enabled": false, "button_text": "", "button_url": "", "about_enabled": true}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
+	_, _ = b.SendMessage(msg.Chat.Id, "✨ Start setting updated.", nil)
 	return nil
 }
 
@@ -1126,8 +1207,11 @@ func HandleSetStartText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setstarttext TEXT", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "start_message", bson.M{"text": arg}, bson.M{"enabled": true})
-	_, _ = b.SendMessage(msg.Chat.Id, "Start message text updated.", nil)
+	if err := PatchSetting(bg, db.DB, "start_message", bson.M{"text": arg}, bson.M{"enabled": true}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
+	_, _ = b.SendMessage(msg.Chat.Id, "✨ Start message text updated.", nil)
 	return nil
 }
 
@@ -1146,8 +1230,11 @@ func HandleSetInvalid(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setinvalid on|off", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultInvalid, "about_enabled": false})
-	_, _ = b.SendMessage(msg.Chat.Id, "Invalid setting updated.", nil)
+	if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultInvalid, "about_enabled": false}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
+	_, _ = b.SendMessage(msg.Chat.Id, "✨ Invalid setting updated.", nil)
 	return nil
 }
 
@@ -1165,7 +1252,10 @@ func HandleSetInvalidText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setinvalidtext TEXT", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": arg}, bson.M{"enabled": false})
+	if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": arg}, bson.M{"enabled": false}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ Successfully updated your bot's invalid message text.", nil)
 	return nil
 }
@@ -1186,16 +1276,25 @@ func HandleSetAutoDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return nil
 	}
 	turningOn := low == "on"
-	_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": turningOn}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice})
+	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": turningOn}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	if !turningOn {
-		_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
-		_, _ = db.DB.Collection("tasks").UpdateMany(
+		if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return err
+		}
+		if _, err := db.DB.Collection("tasks").UpdateMany(
 			bg,
 			bson.M{"kind": "delete_delivery", "status": bson.M{"$in": bson.A{"pending", "processing"}}},
 			bson.M{"$set": bson.M{"status": "cancelled", "cancelled_at": time.Now().UTC()}},
-		)
+		); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return err
+		}
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, "Auto Delete setting updated.", nil)
+	_, _ = b.SendMessage(msg.Chat.Id, "✨ Auto Delete setting updated.", nil)
 	return nil
 }
 
@@ -1226,7 +1325,10 @@ func HandleSetAutoDeleteMin(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		_, _ = b.SendMessage(msg.Chat.Id, "Choose one: 2, 5, 10, 15, 30, 60, 180, 360, 720, or 1440 minutes.", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"minutes": mins}, bson.M{"enabled": false, "notice": DefaultSettingsNotice})
+	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"minutes": mins}, bson.M{"enabled": false, "notice": DefaultSettingsNotice}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("✨ Auto-delete time changed to %s.", TimeLabel(mins)), nil)
 	return nil
 }
@@ -1245,7 +1347,10 @@ func HandleSetNotice(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setnotice TEXT", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": arg}, bson.M{"enabled": false, "minutes": 5})
+	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": arg}, bson.M{"enabled": false, "minutes": 5}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ Auto-delete message updated successfully.", nil)
 	return nil
 }
@@ -1269,12 +1374,18 @@ func HandleSetAfterDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	var auto bson.M
 	hasAuto := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete", "enabled": true}).Decode(&auto) == nil
 	if turningOn && !hasAuto {
-		_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
+		if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
+			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+			return err
+		}
 		_, _ = b.SendMessage(msg.Chat.Id, "Enable Auto Delete before enabling After Delete.", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": turningOn}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
-	_, _ = b.SendMessage(msg.Chat.Id, "After Delete setting updated.", nil)
+	if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": turningOn}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
+	_, _ = b.SendMessage(msg.Chat.Id, "✨ After Delete setting updated.", nil)
 	return nil
 }
 
@@ -1292,7 +1403,10 @@ func HandleSetAfterDeleteText(b *gotgbot.Bot, ctx *ext.Context, settings *config
 		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setafterdeletetext TEXT", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"text": arg}, bson.M{"enabled": false, "button_text": DefaultSettingsAfterButton})
+	if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"text": arg}, bson.M{"enabled": false, "button_text": DefaultSettingsAfterButton}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ After-delete message text updated successfully.", nil)
 	return nil
 }
@@ -1315,7 +1429,10 @@ func HandleSetAfterDeleteButton(b *gotgbot.Bot, ctx *ext.Context, settings *conf
 		_, _ = b.SendMessage(msg.Chat.Id, "Button text must be between 1 and 64 characters.", nil)
 		return nil
 	}
-	_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"button_text": arg}, bson.M{"enabled": false, "text": DefaultSettingsAfterText})
+	if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"button_text": arg}, bson.M{"enabled": false, "text": DefaultSettingsAfterText}); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		return err
+	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ After-delete button text updated successfully.", nil)
 	return nil
 }

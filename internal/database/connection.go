@@ -115,7 +115,7 @@ func (d *Database) Connect(ctx context.Context) error {
 	}
 	d.DB = d.Client.Database(d.Settings.MongoDBDBName)
 
-	if _, err := MigrateUserStorage(ctx, d.DB); err != nil {
+	if err := initializeUserStorage(ctx, d.DB); err != nil {
 		return cleanupOnFail(err)
 	}
 	if !d.InitializeSchema {
@@ -123,15 +123,6 @@ func (d *Database) Connect(ctx context.Context) error {
 		return nil
 	}
 
-	fileIdx, err := indexNames(ctx, d.DB.Collection("files"))
-	if err != nil {
-		return cleanupOnFail(err)
-	}
-	if _, exists := fileIdx["file_key_1"]; exists {
-		if err := d.DB.Collection("files").Indexes().DropOne(ctx, "file_key_1"); err != nil {
-			return cleanupOnFail(err)
-		}
-	}
 	if _, err := d.DB.Collection("files").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "key", Value: 1}},
 		Options: options.Index().SetUnique(true).SetSparse(true).SetName("key_unique"),
@@ -139,37 +130,12 @@ func (d *Database) Connect(ctx context.Context) error {
 		return cleanupOnFail(err)
 	}
 
-	settingsIdx, err := indexNames(ctx, d.DB.Collection("settings"))
-	if err != nil {
-		return cleanupOnFail(err)
-	}
 	if _, err := d.DB.Collection("settings").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "key", Value: 1}, {Key: "channel", Value: 1}},
 		Options: options.Index().SetUnique(true).SetName("key_channel_unique"),
 	}); err != nil {
 		return cleanupOnFail(err)
 	}
-	for idxName, info := range settingsIdx {
-		if idxName == "_id_" {
-			continue
-		}
-		isUnique, _ := info["unique"].(bool)
-		if !isUnique {
-			continue
-		}
-		if keyDoc, ok := info["key"].(bson.D); ok && len(keyDoc) == 1 && keyDoc[0].Key == "key" {
-			if err := d.DB.Collection("settings").Indexes().DropOne(ctx, idxName); err != nil {
-				return cleanupOnFail(err)
-			}
-		} else if keyMap, ok := info["key"].(bson.M); ok && len(keyMap) == 1 {
-			if _, hasKey := keyMap["key"]; hasKey {
-				if err := d.DB.Collection("settings").Indexes().DropOne(ctx, idxName); err != nil {
-					return cleanupOnFail(err)
-				}
-			}
-		}
-	}
-
 	if _, err := d.DB.Collection("moderators").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "user_id", Value: 1}},
 		Options: options.Index().SetUnique(true),
@@ -190,17 +156,6 @@ func (d *Database) Connect(ctx context.Context) error {
 		return cleanupOnFail(err)
 	}
 
-	fjIdx, err := indexNames(ctx, d.DB.Collection("force_join_links"))
-	if err != nil {
-		return cleanupOnFail(err)
-	}
-	for _, obs := range []string{"user_chat_unique", "user_chat_lookup", "temporary_link_ttl"} {
-		if _, exists := fjIdx[obs]; exists {
-			if err := d.DB.Collection("force_join_links").Indexes().DropOne(ctx, obs); err != nil {
-				return cleanupOnFail(err)
-			}
-		}
-	}
 	if _, err := d.DB.Collection("force_join_links").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "channel", Value: 1}}, Options: options.Index().SetName("channel_lookup")},
 		{Keys: bson.D{{Key: "invite_link", Value: 1}}, Options: options.Index().SetUnique(true).SetName("invite_link_unique")},
@@ -219,15 +174,6 @@ func (d *Database) Connect(ctx context.Context) error {
 		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: 1}}},
 	}); err != nil {
 		return cleanupOnFail(err)
-	}
-	recipientIndexes, err := indexNames(ctx, d.DB.Collection("broadcast_recipients"))
-	if err != nil {
-		return cleanupOnFail(err)
-	}
-	if _, exists := recipientIndexes["job_id_1_status_1"]; exists {
-		if err := d.DB.Collection("broadcast_recipients").Indexes().DropOne(ctx, "job_id_1_status_1"); err != nil {
-			return cleanupOnFail(err)
-		}
 	}
 	if _, err := d.DB.Collection("broadcast_recipients").Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "job_id", Value: 1}, {Key: "user_id", Value: 1}}, Options: options.Index().SetUnique(true)},

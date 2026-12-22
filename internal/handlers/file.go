@@ -329,23 +329,26 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 	var wg sync.WaitGroup
 
 	for i, item := range collected {
+		sem <- struct{}{}
 		wg.Add(1)
 		go func(idx int, it collectedFileItem) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			if it.FromStorageChannel {
 				outcomes[idx] = copyOutcome{sourceMsgID: it.SourceMessageID, buttons: it.Buttons}
 				return
 			}
-			sem <- struct{}{}
 			if settings.SourceChannelID == nil {
 				outcomes[idx] = copyOutcome{err: fmt.Errorf("SOURCE_CHANNEL_ID is not configured")}
-				<-sem
 				return
 			}
 			copied, err := b.CopyMessageWithContext(bg, *settings.SourceChannelID, it.OriginalChatID, it.OriginalMessageID, nil)
-			<-sem
 			if err != nil {
 				outcomes[idx] = copyOutcome{err: err}
+				return
+			}
+			if copied == nil || copied.MessageId <= 0 {
+				outcomes[idx] = copyOutcome{err: fmt.Errorf("copy was not confirmed")}
 				return
 			}
 			outcomes[idx] = copyOutcome{sourceMsgID: copied.MessageId, buttons: it.Buttons, copiedNew: true}
@@ -487,6 +490,11 @@ func HandleFileMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	data := store.GetData(msg.Chat.Id, msg.From.Id)
 	existing, _ := data["collected"].([]collectedFileItem)
 	collected := append([]collectedFileItem(nil), existing...)
+	for _, old := range collected {
+		if old.OriginalMessageID == msg.MessageId && old.OriginalChatID == msg.Chat.Id {
+			return true
+		}
+	}
 	if len(collected) >= MaxCollectionFiles {
 		_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("LIMIT REACHED — maximum %d files. Tap GENERATE LINK.", MaxCollectionFiles), nil)
 		return true

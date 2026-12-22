@@ -63,7 +63,8 @@ var (
 func animePanelKeyboard() *gotgbot.InlineKeyboardMarkup {
 	return &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-			{{Text: UnicodeButtons("GENERATE LINKS"), CallbackData: "anime:generate"}},
+			// Post Bot locates this exact ASCII phrase in the Telegram button label.
+			{{Text: "GENERATE LINKS", CallbackData: "anime:generate"}},
 			{{Text: UnicodeButtons("❮❮ BACK"), CallbackData: "anime:back"}},
 		},
 	}
@@ -176,12 +177,16 @@ func scheduleAnimePanel(b *gotgbot.Bot, userID int64, store *fsm.MemoryStorage) 
 	if prev := animePanelTimers[key]; prev != nil {
 		prev.Stop()
 	}
-	animePanelTimers[key] = time.AfterFunc(1*time.Second, func() {
-		defer func() {
-			animePanelMu.Lock()
-			delete(animePanelTimers, key)
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Second, func() {
+		defer store.LockOwner(userID)()
+		animePanelMu.Lock()
+		if animePanelTimers[key] != timer {
 			animePanelMu.Unlock()
-		}()
+			return
+		}
+		delete(animePanelTimers, key)
+		animePanelMu.Unlock()
 		if store.GetState(userID, userID) != StateAnimeCollecting {
 			return
 		}
@@ -216,6 +221,7 @@ func scheduleAnimePanel(b *gotgbot.Bot, userID int64, store *fsm.MemoryStorage) 
 			safeDeleteMessage(b, oldChat, oldMid)
 		}
 	})
+	animePanelTimers[key] = timer
 	animePanelMu.Unlock()
 }
 
@@ -333,6 +339,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 		_, _ = q.Answer(b, nil)
 		store.SetState(userID, userID, StateAnimeGenerating)
+		store.UpdateData(userID, userID, map[string]any{"generation_running": true, "generation_pending": false, "retry_prompt_id": nil})
 		go runAnimeGeneration(b, userID, settings, db, store)
 		return nil
 
@@ -346,6 +353,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		if qMsg != nil {
 			safeDeleteMessage(b, qMsg.Chat.Id, qMsg.MessageId)
 		}
+		store.UpdateData(userID, userID, map[string]any{"generation_running": true, "generation_pending": false, "retry_prompt_id": nil})
 		go runAnimeGeneration(b, userID, settings, db, store)
 		return nil
 	}
@@ -353,6 +361,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 }
 
 func pauseAnimeGeneration(b *gotgbot.Bot, store *fsm.MemoryStorage, userID, dmChatID int64, itemIndex int, err error) {
+	defer store.LockOwner(userID)()
 	details := fmt.Sprintf("%T", err)
 	store.UpdateData(userID, userID, map[string]any{
 		"generation_running":    false,
@@ -579,6 +588,11 @@ func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		ReplyText:          replyText,
 		ReplyEntities:      append([]gotgbot.MessageEntity(nil), entities...),
 		FileName:           fileName,
+	}
+	for _, old := range collected {
+		if old.OriginalMessageID == item.OriginalMessageID && old.OriginalChatID == item.OriginalChatID {
+			return true
+		}
 	}
 	collected = append(collected, item)
 	store.UpdateData(userID, userID, map[string]any{"collected": collected})

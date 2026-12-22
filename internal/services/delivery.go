@@ -67,7 +67,7 @@ func ClaimDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey st
 		return false, findErr
 	}
 	status, _ := existing["status"].(string)
-	if status == "processing" || status == "done" {
+	if status != "failed" {
 		return false, nil
 	}
 	res, err := db.Collection("delivery_requests").UpdateOne(
@@ -81,12 +81,22 @@ func ClaimDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey st
 	return res.ModifiedCount > 0, nil
 }
 
-func FinishDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey string, success bool) error {
+func FinishDeliveryRequest(ctx context.Context, db *mongo.Database, requestKey string, sent, failed int, cause error) error {
 	status := "unknown"
-	if success {
-		status = "done"
+	if cause == nil {
+		switch {
+		case sent == 0:
+			status = "failed"
+		case failed == 0:
+			status = "done"
+		default:
+			status = "partial"
+		}
 	}
-	_, err := db.Collection("delivery_requests").UpdateOne(ctx, bson.M{"request_key": requestKey, "status": "processing"}, bson.M{"$set": bson.M{"status": status, "updated_at": time.Now().UTC()}})
+	result, err := db.Collection("delivery_requests").UpdateOne(ctx, bson.M{"request_key": requestKey, "status": "processing"}, bson.M{"$set": bson.M{"status": status, "sent": sent, "failed": failed, "updated_at": time.Now().UTC()}})
+	if err == nil && result.MatchedCount != 1 {
+		return errors.New("delivery request no longer processing")
+	}
 	return err
 }
 
@@ -625,7 +635,7 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	var delivered []int64
 	sentCount, failedCount := 0, 0
 	for _, item := range items {
-		if item.SourceChatID == 0 || item.SourceMessageID <= 0 {
+		if item.SourceChatID == 0 || item.SourceMessageID <= 0 || (userID < 0 && item.SourceChatID == userID) {
 			failedCount++
 			continue
 		}
@@ -697,7 +707,7 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			alert, sendErr := bot.SendMessageWithContext(CustomContent(ctx), userID, noticeText, sendOpts)
 			if sendErr != nil {
 				slog.Warn("Auto-delete notice could not be sent; file delivery remains successful", "err", sendErr)
-			} else {
+			} else if alert != nil && alert.MessageId > 0 {
 				updates["notice_message_id"] = alert.MessageId
 			}
 			res, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"request_key": taskKey, "status": "delivering"}, bson.M{"$set": updates})
@@ -752,6 +762,8 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 			bson.M{"operationType": "update", "updateDescription.updatedFields.status": "pending"},
 		}}}},
 	}
+	// Only the wake-up matters. Keep the resume token and omit document bodies.
+	pipeline = append(pipeline, bson.D{{Key: "$project", Value: bson.M{"_id": 1}}})
 	streamOpts := options.ChangeStream().SetMaxAwaitTime(10 * time.Minute)
 	stream, err := db.Collection("tasks").Watch(ctx, pipeline, streamOpts)
 	if err != nil {
@@ -761,8 +773,12 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 
 	wakeCh := make(chan struct{}, 1)
 	streamErrCh := make(chan error, 1)
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	defer func() { cancelWatch(); <-stopped }()
 	go func() {
-		for stream.Next(ctx) {
+		defer close(stopped)
+		for stream.Next(watchCtx) {
 			select {
 			case wakeCh <- struct{}{}:
 			default:
@@ -856,7 +872,7 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 
 			execErr := func() error {
 				userID, _ := database.ToInt64(task["user_id"])
-				if userID <= 0 {
+				if userID == 0 {
 					return errors.New("invalid expiry destination")
 				}
 				if deleted, _ := task["messages_deleted"].(bool); !deleted {
@@ -961,10 +977,6 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 				}
 				if _, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"status": "done", "finished_at": time.Now().UTC(), "after_delete_attempted": after != nil}, "$unset": bson.M{"after_sending": ""}}); err != nil {
 					return errUnknownSend
-				}
-				if expKey, ok := task["request_key"].(string); ok && expKey != "" {
-					deliveryKey := strings.TrimPrefix(expKey, "batch-expiry:")
-					_, _ = db.Collection("delivery_requests").DeleteOne(ctx, bson.M{"request_key": deliveryKey, "status": "done"})
 				}
 				_, _ = db.Collection("tasks").DeleteOne(ctx, bson.M{"_id": task["_id"], "status": "done"})
 				return nil

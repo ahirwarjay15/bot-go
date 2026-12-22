@@ -71,11 +71,13 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 			return ctx.Err()
 		case <-ticker.C:
 			now := time.Now().UTC()
+			renewCtx, cancel := context.WithTimeout(ctx, time.Duration(RenewSeconds)*time.Second)
 			res, err := db.Collection("service_locks").UpdateOne(
-				ctx,
+				renewCtx,
 				pollingLeaseRenewFilter(owner, now),
 				bson.M{"$set": bson.M{"lease_until": now.Add(LeaseSeconds * time.Second)}},
 			)
+			cancel()
 			if err != nil {
 				return err
 			}
@@ -122,6 +124,17 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		if err := client.attachLease(leaseCtx, db); err != nil {
 			return err
 		}
+	}
+	// Validate the token only after restoring the previous owner's wait.
+	if bot.Username == "" {
+		me, err := bot.GetMeWithContext(leaseCtx, &gotgbot.GetMeOpts{RequestOpts: &gotgbot.RequestOpts{Timeout: 10 * time.Second}})
+		if err != nil {
+			return err
+		}
+		if me == nil || me.Id != bot.Id || !me.IsBot {
+			return errors.New("invalid Telegram bot identity")
+		}
+		bot.User = *me
 	}
 	if _, err := bot.DeleteWebhookWithContext(leaseCtx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {
 		return err

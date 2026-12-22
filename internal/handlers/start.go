@@ -1192,16 +1192,20 @@ func sendForceJoinPost(bot *gotgbot.Bot, userID int64, cfg bson.M, selectedMedia
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		if m, err := bot.SendAnimation(userID, gotgbot.InputFileByID(media.FileID), opts); err == nil {
+		if m, err := bot.SendAnimationWithContext(services.CustomContent(context.Background()), userID, gotgbot.InputFileByID(media.FileID), opts); err == nil {
 			return m
+		} else if !services.IsTelegramBadRequest(err) {
+			return nil
 		}
 	} else if media != nil && media.Type == "photo" {
 		opts := &gotgbot.SendPhotoOpts{Caption: text, ParseMode: "HTML"}
 		if markup != nil {
 			opts.ReplyMarkup = markup
 		}
-		if m, err := bot.SendPhoto(userID, gotgbot.InputFileByID(media.FileID), opts); err == nil {
+		if m, err := bot.SendPhotoWithContext(services.CustomContent(context.Background()), userID, gotgbot.InputFileByID(media.FileID), opts); err == nil {
 			return m
+		} else if !services.IsTelegramBadRequest(err) {
+			return nil
 		}
 	}
 	opts := &gotgbot.SendMessageOpts{
@@ -1211,7 +1215,7 @@ func sendForceJoinPost(bot *gotgbot.Bot, userID int64, cfg bson.M, selectedMedia
 	if markup != nil {
 		opts.ReplyMarkup = markup
 	}
-	m, _ := bot.SendMessage(userID, text, opts)
+	m, _ := bot.SendMessageWithContext(services.CustomContent(context.Background()), userID, text, opts)
 	return m
 }
 
@@ -1281,23 +1285,23 @@ func buildForceJoinMarkup(ctx context.Context, db *mongo.Database, missing []str
 	return &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool) bool {
+func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool) (blocked, responded bool) {
 	if msg == nil || msg.From == nil {
-		return false
+		return false, false
 	}
 	user := msg.From
 	if services.IsOwner(user.Id, settings) {
-		return false
+		return false, false
 	}
 
 	cfg, animCfg, channelConfigs, gateErr := LoadGateSettings(ctx, db.DB)
 	if gateErr != nil {
-		_, _ = bot.SendMessage(msg.Chat.Id, "Could not verify subscriptions. Please try again.", nil)
-		return true
+		m, _ := bot.SendMessage(msg.Chat.Id, "Could not verify subscriptions. Please try again.", nil)
+		return true, m != nil
 	}
 	channels, _ := EffectiveForceJoinChannels(ctx, db.DB, settings, cfg)
 	if len(channels) == 0 {
-		return false
+		return false, false
 	}
 	selectedMedia := SelectForceJoinMedia(cfg)
 	animEnabled, _ := animCfg["enabled"].(bool)
@@ -1334,7 +1338,7 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 		if animPost != nil {
 			_, _ = bot.DeleteMessage(user.Id, animPost.MessageId, nil)
 		}
-		return false
+		return false, false
 	}
 
 	markup := buildForceJoinMarkup(ctx, db.DB, missing, channelConfigs, cfg, payload, verifyButton, "♻️ 𝐓ʀʏ 𝐀ɢᴀɪɴ")
@@ -1355,31 +1359,13 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 	}
 
 	if animEnabled && animMode == "poster" && animPost != nil {
-		editForceJoinPost(bot, animPost, rendered, markup)
-		return true
+		return true, editForceJoinPost(bot, animPost, rendered, markup)
 	}
-	if animEnabled && animMode == "message" {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			sendForceJoinPost(bot, user.Id, cfg, selectedMedia, rendered, markup)
-		}()
-		go func() {
-			defer wg.Done()
-			if sepAnimID > 0 {
-				_, _ = bot.DeleteMessage(user.Id, sepAnimID, nil)
-			}
-		}()
-		wg.Wait()
-		return true
-	}
-
-	sendForceJoinPost(bot, user.Id, cfg, selectedMedia, rendered, markup)
-	if sepAnimID > 0 {
+	post := sendForceJoinPost(bot, user.Id, cfg, selectedMedia, rendered, markup)
+	if post != nil && sepAnimID > 0 {
 		_, _ = bot.DeleteMessage(user.Id, sepAnimID, nil)
 	}
-	return true
+	return true, post != nil
 }
 
 func SendFileAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64) {
@@ -1483,7 +1469,10 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			deleteStartCommandAfter(bg, b, db.DB, msg, true)
 			return nil
 		}
-		if GateOrPrompt(bg, b, msg, payload, settings, db, true) {
+		if blocked, responded := GateOrPrompt(bg, b, msg, payload, settings, db, true); blocked {
+			if !responded {
+				return nil
+			}
 			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
 			deleteStartCommandAfter(bg, b, db.DB, msg, true)
 			return nil
@@ -1500,7 +1489,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		}
 		SendFileAnimation(bg, b, db.DB, msg.Chat.Id)
 		sent, failed, err := DeliverPayload(bg, b, db, settings, msg.Chat.Id, payload, record, requestKey)
-		if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, err == nil && failed == 0 && sent > 0); finishErr != nil {
+		if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 			slog.Error("Delivery checkpoint failed", "err", finishErr)
 		}
 		if sent > 0 {
@@ -1530,7 +1519,10 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		deleteStartCommandAfter(bg, b, db.DB, msg, true)
 		return nil
 	}
-	if GateOrPrompt(bg, b, msg, "", settings, db, false) {
+	if blocked, responded := GateOrPrompt(bg, b, msg, "", settings, db, false); blocked {
+		if !responded {
+			return nil
+		}
 		cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
 		deleteStartCommandAfter(bg, b, db.DB, msg, true)
 		return nil
@@ -1595,7 +1587,7 @@ func HandleAfterDeleteRemove(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = q.Answer(b, nil)
 	if q.Message != nil {
-		if msg := MaybeInaccessibleToMessage(q.Message); msg != nil {
+		if msg := MaybeInaccessibleToMessage(q.Message); msg != nil && hasCallback(msg, "afterdelete:remove") && (msg.Chat.Id < 0 || msg.Chat.Id == q.From.Id) {
 			_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
 		}
 	}
@@ -1929,8 +1921,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		sepAnimID := cancelGateAnimation(b, userID, payload, animMode != "message")
 
 		if animEnabled && animMode == "poster" && animPost != nil {
-			editForceJoinPost(b, animPost, rendered, markup)
-			if oldPost != nil && oldPost.MessageId != animPost.MessageId {
+			if editForceJoinPost(b, animPost, rendered, markup) && oldPost != nil && oldPost.MessageId != animPost.MessageId {
 				_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
 			}
 			return nil
@@ -2013,7 +2004,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	}
 	SendFileAnimation(bg, b, db.DB, userID)
 	sent, failed, err := DeliverPayload(bg, b, db, settings, userID, payload, record, requestKey)
-	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, err == nil && failed == 0 && sent > 0); finishErr != nil {
+	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 		slog.Error("Delivery checkpoint failed", "err", finishErr)
 	}
 	if sent > 0 && oldPost != nil {

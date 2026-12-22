@@ -424,6 +424,32 @@ func indexNames(ctx context.Context, coll *mongo.Collection) (map[string]bson.M,
 	return out, cur.Err()
 }
 
+var ErrLegacyStorage = fmt.Errorf("legacy user storage requires operator review before migration")
+
+// initializeUserStorage never rewrites collections to repair a missing marker.
+// Legacy user buckets need an approved, backed-up migration before polling.
+// Serving with a partly loaded ban list would be unsafe.
+func initializeUserStorage(ctx context.Context, db *mongo.Database) error {
+	for _, name := range []string{"users", "banned_users"} {
+		incompatible := bson.A{bson.M{"user_id": bson.M{"$exists": true}}, bson.M{"ids": bson.M{"$exists": true}}, bson.M{"$expr": bson.M{"$ne": bson.A{bson.M{"$type": "$id"}, "string"}}}}
+		if name == "banned_users" {
+			incompatible = append(incompatible, bson.M{"_id": bson.M{"$ne": BannedDocumentID}})
+		}
+		err := db.Collection(name).FindOne(ctx, bson.M{"$or": incompatible}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		if err == nil {
+			return fmt.Errorf("%s: %w", name, ErrLegacyStorage)
+		}
+		if err != mongo.ErrNoDocuments {
+			return err
+		}
+	}
+	if _, err := db.Collection("banned_users").UpdateOne(ctx, bson.M{"_id": BannedDocumentID}, bson.M{"$setOnInsert": bson.M{"id": ""}}, options.UpdateOne().SetUpsert(true)); err != nil {
+		return err
+	}
+	_, err := LoadBannedUserCache(ctx, db)
+	return err
+}
+
 // MigrateUserStorage converts legacy user/ban representations to comma-separated strings.
 func MigrateUserStorage(ctx context.Context, db *mongo.Database) (int64, error) {
 	var oldUsers, oldBans int64

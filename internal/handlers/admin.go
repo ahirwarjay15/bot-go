@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,9 +160,14 @@ func HandleDelMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /delmod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
-	res, _ := db.DB.Collection("moderators").DeleteOne(context.Background(), bson.M{"user_id": uid})
+	res, err := db.DB.Collection("moderators").DeleteOne(context.Background(), bson.M{"user_id": uid})
+	if err != nil {
+		return err
+	}
 	if res != nil && res.DeletedCount > 0 {
-		_ = services.SetUserCommands(b, uid)
+		if !services.IsOwner(uid, settings) {
+			_ = services.SetUserCommands(b, uid)
+		}
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>✨ Moderator removed.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	} else {
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>That user is not a moderator.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
@@ -170,7 +176,10 @@ func HandleDelMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 }
 
 func BuildStatsText(ctx context.Context, db *mongo.Database) string {
-	total, banned, _ := database.CountUserTotals(ctx, db)
+	total, banned, err := database.CountUserTotals(ctx, db)
+	if err != nil {
+		return "Statistics temporarily unavailable."
+	}
 	return fmt.Sprintf("⛦ Total Users: %d\n⛦ Banned Users: %d", total, banned)
 }
 
@@ -214,9 +223,14 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 
 	type exportPart struct {
 		filename string
-		content  []byte
+		path     string
 		docCount int
 	}
+	dir, err := os.MkdirTemp("", "file-bot-export-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
 	var parts []exportPart
 	documentCount := 0
 
@@ -264,18 +278,22 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 			firstDocument = true
 		}
 	}
-	savePart := func() {
+	savePart := func() error {
 		output.WriteString("}}")
-		copied := append([]byte(nil), output.Bytes()...)
+		path := fmt.Sprintf("%s/part-%d", dir, partNumber)
+		if err := os.WriteFile(path, output.Bytes(), 0600); err != nil {
+			return err
+		}
 		parts = append(parts, exportPart{
 			filename: fmt.Sprintf("database_export_part_%d.txt", partNumber),
-			content:  copied,
+			path:     path,
 			docCount: partDocuments,
 		})
 		partNumber++
 		output = startPart(partNumber)
 		partDocuments = 0
 		firstCollection = true
+		return nil
 	}
 
 	for _, collName := range collectionNames {
@@ -290,6 +308,13 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 				cur.Close(bg)
 				_, _ = b.SendMessage(msg.Chat.Id, "<i>Database export failed. Please check the bot logs and try again.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 				return nil
+			}
+			if collName == "settings" {
+				for i := range rec {
+					if rec[i].Key == "token" {
+						rec[i].Value = "[redacted]"
+					}
+				}
 			}
 			encoded, err := bson.MarshalExtJSON(rec, false, false)
 			if err != nil {
@@ -327,7 +352,10 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 
 			if output.Len()+len(docBytes)+32 > maxBytes {
 				finishCollection()
-				savePart()
+				if err := savePart(); err != nil {
+					cur.Close(bg)
+					return err
+				}
 				nameJSON, _ := json.Marshal(collName)
 				output.WriteString("\n    ")
 				output.Write(nameJSON)
@@ -353,15 +381,23 @@ func exportDatabaseCollections(b *gotgbot.Bot, msg *gotgbot.Message, settings *c
 	}
 
 	if len(parts) == 0 || partDocuments > 0 || len(collectionNames) > 0 {
-		savePart()
+		if err := savePart(); err != nil {
+			return err
+		}
 	}
 
 	totalParts := len(parts)
 	for i, part := range parts {
 		caption := fmt.Sprintf("MongoDB export — Part %d/%d\nDocuments in this part: %d", i+1, totalParts, part.docCount)
-		if _, err := b.SendDocument(msg.Chat.Id, gotgbot.InputFileByReader(part.filename, bytes.NewReader(part.content)), &gotgbot.SendDocumentOpts{
+		file, err := os.Open(part.path)
+		if err != nil {
+			return err
+		}
+		_, err = b.SendDocument(msg.Chat.Id, gotgbot.InputFileByReader(part.filename, file), &gotgbot.SendDocumentOpts{
 			Caption: caption,
-		}); err != nil {
+		})
+		file.Close()
+		if err != nil {
 			_, _ = b.SendMessage(msg.Chat.Id, "<i>Database export failed. Please check the bot logs and try again.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 			return nil
 		}

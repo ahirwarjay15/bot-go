@@ -48,19 +48,13 @@ func ExtractShortenerTarget(source string) string {
 	return ""
 }
 
-func shortenAndReply(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Settings, db *database.Database, target string) {
+func shortenAndReply(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Settings, cfg bson.M, target string) bool {
 	if msg == nil || msg.From == nil {
-		return
+		return false
 	}
 	bg := context.Background()
 	if !services.IsOwner(msg.From.Id, settings) {
-		return
-	}
-	var cfg bson.M
-	if err := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "shortener", "enabled": true}).Decode(&cfg); err != nil {
-		_, _ = b.SendMessage(msg.Chat.Id, "<i>The link shortener is not configured. Open /settings → Link Shortener → ADD.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
-		_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
-		return
+		return false
 	}
 	baseURL, _ := cfg["url"].(string)
 	token, _ := cfg["token"].(string)
@@ -69,17 +63,18 @@ func shortenAndReply(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Sett
 		slog.Warn("Shortener request failed", "err", err)
 		detail := html.EscapeString(err.Error())
 		_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<i>Could not shorten this URL. <code>%s</code></i>", detail), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
-		return
+		return false
 	}
 	kb := &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
 			{Text: "ᴄᴏᴘʏ", CopyText: &gotgbot.CopyTextButton{Text: result}},
 		}},
 	}
-	_, _ = b.SendMessage(msg.Chat.Id, result, &gotgbot.SendMessageOpts{
+	_, err = b.SendMessage(msg.Chat.Id, result, &gotgbot.SendMessageOpts{
 		ReplyMarkup:        kb,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
 	})
+	return err == nil
 }
 
 func HandleShortenerCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database, store *fsm.MemoryStorage) error {
@@ -112,14 +107,18 @@ func HandleShortenerCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		target = ExtractShortenerTarget(source)
 	}
 	if target != "" {
+		if !shortenAndReply(b, msg, settings, cfg, target) {
+			return nil
+		}
 		store.Clear(msg.Chat.Id, msg.From.Id)
-		shortenAndReply(b, msg, settings, db, target)
 		_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
 		return nil
 	}
 
+	if _, err := b.SendMessage(msg.Chat.Id, "<i>Send the URL you want to shorten, or use /cancel to stop.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
+		return err
+	}
 	store.SetState(msg.Chat.Id, msg.From.Id, StateShortenerWaitingURL)
-	_, _ = b.SendMessage(msg.Chat.Id, "<i>Send the URL you want to shorten, or use /cancel to stop.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	_, _ = b.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
 	return nil
 }
@@ -163,7 +162,13 @@ func HandleShortenerURLInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		_, _ = b.SendMessage(msg.Chat.Id, "<i>Please send a valid URL, such as https://example.com, or use /cancel.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return true
 	}
-	store.Clear(msg.Chat.Id, msg.From.Id)
-	shortenAndReply(b, msg, settings, db, target)
+	var cfg bson.M
+	if err := db.DB.Collection("settings").FindOne(context.Background(), bson.M{"key": "shortener", "enabled": true}).Decode(&cfg); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Shortener configuration is unavailable.", nil)
+		return true
+	}
+	if shortenAndReply(b, msg, settings, cfg, target) {
+		store.Clear(msg.Chat.Id, msg.From.Id)
+	}
 	return true
 }

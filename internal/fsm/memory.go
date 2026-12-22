@@ -3,6 +3,7 @@ package fsm
 import (
 	"maps"
 	"sync"
+	"time"
 )
 
 // Key uniquely identifies a user's FSM session inside a Telegram chat.
@@ -18,8 +19,9 @@ type entry struct {
 
 // MemoryStorage is a concurrency-safe port of aiogram's MemoryStorage.
 type MemoryStorage struct {
-	mu    sync.RWMutex
-	store map[Key]*entry
+	sessions [64]sync.Mutex
+	mu       sync.RWMutex
+	store    map[Key]*entry
 }
 
 func NewMemoryStorage() *MemoryStorage {
@@ -93,4 +95,28 @@ func (m *MemoryStorage) Clear(chatID, userID int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.store, Key{ChatID: chatID, UserID: userID})
+}
+
+// ExpireBatch compares and clears under one lock so a late timer cannot
+// delete a new workflow started after the last activity check.
+func (m *MemoryStorage) ExpireBatch(chatID, userID int64, token string, timeout time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := Key{chatID, userID}
+	e := m.store[key]
+	if e == nil || e.data["session_token"] != token {
+		return
+	}
+	last, ok := e.data["last_activity_at"].(time.Time)
+	if ok && time.Since(last) >= timeout {
+		delete(m.store, key)
+	}
+}
+
+// LockOwner serializes multi-step input and button transitions for an owner.
+// A fixed set of locks avoids retaining a mutex per Telegram user.
+func (m *MemoryStorage) LockOwner(userID int64) func() {
+	lock := &m.sessions[uint64(userID)%uint64(len(m.sessions))]
+	lock.Lock()
+	return lock.Unlock
 }

@@ -142,7 +142,7 @@ Create a **Web Service** connected to this repository and use the following sett
 
 Add the required environment variables from the [Configuration](#configuration) section in the Render service settings. Render supplies `PORT`; the application listens on that port (and defaults to 10000 when it is absent).
 
-The service starts its HTTP health server, connects to MongoDB, registers Telegram commands, starts background workers, and then starts Telegram long polling. The health endpoint reports `starting` until the bot has completed its startup initialization and reports `ok` once it is ready.
+The service starts its HTTP health server, connects to MongoDB, acquires the polling lease, restores rate limits, validates its Telegram identity, starts long polling, and then starts workers and command registration. The health endpoint reports `starting` until the bot has completed its startup initialization and reports `ok` once it is ready.
 
 ## Deploy with systemd
 
@@ -216,6 +216,13 @@ The public command menu exposes `/start`. Only configured owners receive adminis
 - Users are registered as active users when they interact with the bot through `/start`. Broadcast recipients are drawn from the bot's active-user records.
 
 ## Database and background processing
+
+Startup does not purge a legacy database, drop existing indexes or rewrite user collections. Before upgrading an older installation, confirm that user buckets use comma-separated string `id` fields and bans use the canonical singleton. Incompatible user storage blocks startup for review. Back up first and obtain approval before migrating old formats or changing obsolete indexes.
+
+Workers start only on the polling instance. The existing lease, Telegram long poll, MongoDB streams, driver maintenance and daily timer remain essential. Recovery reads a retry deadline at lease acquisition and updates it only on rate limits. Startup also recovers overdue deletion tasks. No extra recurring probes are needed. Treat partial or unknown deliveries, exhausted deletions and unconfirmed broadcast reports as requiring reconciliation. Check the actual messages before replay. Never retry an entire pinned broadcast for a pin failure.
+
+Run optional Linux fixtures with a disposable replica set named `local` bound to `127.0.0.1:27099` and `go test -race -tags integration ./internal/handlers -run TestLocalDelivery -count=1`. Tests create and drop only randomly named fixture databases. Run the measurement harness separately without the race detector using `go test -tags integration ./internal/handlers -run TestLocalMeasure -count=1 -v`. Telegram responses are simulated.
+
 
 The bot uses the MongoDB database selected by `MONGODB_DB_NAME`. It creates/maintains indexes and migrates user storage during startup. Main collections used by the implementation include:
 

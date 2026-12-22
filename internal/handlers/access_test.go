@@ -67,3 +67,21 @@ func TestOwnerPanelFormatting(t *testing.T) {
 		t.Fatal(buttons)
 	}
 }
+
+func TestAnimeAutomationButtonAndRetry(t *testing.T) {
+	button := animePanelKeyboard().InlineKeyboard[0][0]
+	if button.Text != "GENERATE LINKS" || button.CallbackData != "anime:generate" {
+		t.Fatal("external link generator cannot find the button")
+	}
+	m := fsm.NewMemoryStorage()
+	m.SetState(7, 7, StateAnimeGenerating)
+	m.UpdateData(7, 7, map[string]any{"retry_prompt_id": int64(99)})
+	q := &gotgbot.CallbackQuery{From: gotgbot.User{Id: 7}, Data: "anime:retry", Message: gotgbot.Message{Chat: gotgbot.Chat{Id: 7}, MessageId: 99}}
+	if !currentCollectionPanel(q, m) {
+		t.Fatal("recovery prompt rejected")
+	}
+	m.UpdateData(7, 7, map[string]any{"retry_prompt_id": nil})
+	if currentCollectionPanel(q, m) {
+		t.Fatal("duplicate retry")
+	}
+}
