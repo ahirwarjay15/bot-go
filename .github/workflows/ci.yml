@@ -48,10 +48,7 @@ jobs:
             if docker exec anime-fixture-mongo mongosh --quiet --port 27099 --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          go test -race -tags integration ./internal/handlers -run '^TestLocalAnimeDestinationJournal
-      - name: Verify container build
-        run: docker build -t bot-go:ci .
- -count=1
+          go test -race -tags integration ./internal/handlers -run '^TestLocalAnimeDestinationJournal$' -count=1
       - name: Build
         run: go build ./...
       - name: Verify container build
