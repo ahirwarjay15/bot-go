@@ -32,10 +32,16 @@ func botDisplayNameLink(me *gotgbot.User) string {
 	fullName := "Bot"
 	username := ""
 	if me != nil {
-		username = me.Username
+		username = strings.TrimSpace(me.Username)
+		if strings.EqualFold(username, "<missing>") {
+			username = ""
+		}
 		fullName = strings.TrimSpace(me.FirstName + " " + me.LastName)
-		if fullName == "" {
+		if fullName == "" || strings.EqualFold(strings.TrimSpace(me.FirstName), "<missing>") {
 			fullName = "Bot"
+			if username != "" {
+				fullName = "@" + username
+			}
 		}
 	}
 	esc := html.EscapeString(fullName)
@@ -45,10 +51,13 @@ func botDisplayNameLink(me *gotgbot.User) string {
 	return esc
 }
 
+func settingsHomeText(me *gotgbot.User) string {
+	return FormatSettingsPage(fmt.Sprintf("SETTINGS\n\n<i>✰ Name: %s</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>", botDisplayNameLink(me)))
+}
+
 func RenderSettingsHome(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
 	me, _ := services.GetBotIdentity(b)
-	name := botDisplayNameLink(me)
-	EditSettingsPage(b, q, fmt.Sprintf("CUSTOMIZE\n<i>✰ Name: %s</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>", name), settingsHomeKB())
+	EditSettingsPage(b, q, settingsHomeText(me), settingsHomeKB())
 }
 
 func BuildForceJoinPage(ctx context.Context, db *mongo.Database, settings *config.Settings) (string, *gotgbot.InlineKeyboardMarkup) {
@@ -694,13 +703,12 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 		return nil
 	}
 	me, _ := services.GetBotIdentity(b)
-	name := botDisplayNameLink(me)
 
 	var previous bson.M
 	hasPrev := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "settings_panel", "owner_id": msg.From.Id, "chat_id": msg.Chat.Id}).Decode(&previous) == nil
 
 	panel, err := b.SendMessage(msg.Chat.Id,
-		fmt.Sprintf("<b><u>CUSTOMIZE</u></b>\n\n<i>✰ Name: %s</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>", name),
+		settingsHomeText(me),
 		&gotgbot.SendMessageOpts{
 			ParseMode:          "HTML",
 			LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},

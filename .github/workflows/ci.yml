@@ -33,6 +33,25 @@ jobs:
         run: go test ./... -count=1
       - name: Race tests
         run: go test -race ./...
+      - name: Anime delivery journal integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name anime-fixture-mongo --network host mongo:7.0.26 --replSet local --port 27099 --bind_ip 127.0.0.1
+          trap 'docker rm -f anime-fixture-mongo >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if docker exec anime-fixture-mongo mongosh --quiet --port 27099 --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec anime-fixture-mongo mongosh --quiet --port 27099 --eval 'rs.initiate({_id:"local",members:[{_id:0,host:"127.0.0.1:27099"}]})'
+          for i in $(seq 1 60); do
+            if docker exec anime-fixture-mongo mongosh --quiet --port 27099 --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          go test -race -tags integration ./internal/handlers -run '^TestLocalAnimeDestinationJournal
+      - name: Verify container build
+        run: docker build -t bot-go:ci .
+ -count=1
       - name: Build
         run: go build ./...
       - name: Verify container build

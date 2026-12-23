@@ -85,3 +85,32 @@ func TestAnimeAutomationButtonAndRetry(t *testing.T) {
 		t.Fatal("duplicate retry")
 	}
 }
+
+func TestSettingsHomeActualIdentityAndPlaceholder(t *testing.T) {
+	got := settingsHomeText(&gotgbot.User{FirstName: "Luffy & Co", Username: "LuffyBot"})
+	if !strings.HasPrefix(got, "<b><u>SETTINGS</u></b>\n\n") || !strings.Contains(got, `<a href="https://t.me/LuffyBot">Luffy &amp; Co</a>`) {
+		t.Fatal(got)
+	}
+	placeholder := settingsHomeText(&gotgbot.User{FirstName: "<missing>", Username: "<missing>"})
+	if strings.Contains(placeholder, "missing") || strings.Contains(placeholder, "https://t.me/") {
+		t.Fatal(placeholder)
+	}
+}
+
+func TestAnimeStableMediaAndOriginIdentity(t *testing.T) {
+	first := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 100, FileUniqueID: "same-file"}
+	repeated := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 101, FileUniqueID: "same-file"}
+	if animeDeliveryKey(1, first) != animeDeliveryKey(1, repeated) {
+		t.Fatal("same file can be published twice")
+	}
+	repeated.FileUniqueID = "another-file"
+	if animeDeliveryKey(1, first) == animeDeliveryKey(1, repeated) {
+		t.Fatal("distinct files would be skipped")
+	}
+	first.FileUniqueID, repeated.FileUniqueID = "", ""
+	first.OriginChatID, repeated.OriginChatID = -100, -100
+	first.OriginMessageID, repeated.OriginMessageID = 42, 42
+	if animeDeliveryKey(1, first) != animeDeliveryKey(1, repeated) {
+		t.Fatal("forwarded source duplicate not detected")
+	}
+}

@@ -2,13 +2,14 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -16,6 +17,8 @@ import (
 	"github.com/ahirwarjay15/bot-go/internal/database"
 	"github.com/ahirwarjay15/bot-go/internal/fsm"
 	"github.com/ahirwarjay15/bot-go/internal/services"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -34,12 +37,16 @@ type animeCollectedItem struct {
 	FromStorageChannel bool
 	OriginalChatID     int64
 	OriginalMessageID  int64
+	OriginChatID       int64
+	OriginMessageID    int64
+	FileUniqueID       string
 	Buttons            [][]string
 	ReplyText          string
 	ReplyEntities      []gotgbot.MessageEntity
 	FileName           string
 	RecordKey          string
 	LinkMessageID      int64
+	LinkAttempt        string
 	CaptionSent        bool
 }
 
@@ -243,6 +250,39 @@ func HandleAnimeCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	oldData := store.GetData(userID, userID)
 	prevState := store.GetState(userID, userID)
 
+	// A generated collection is durable until every distinct destination link is confirmed.
+	var pending animeGenerationSession
+	sessionErr := db.DB.Collection("anime_generation_sessions").FindOne(context.Background(), bson.M{"_id": animeSessionKey(b.Id, userID)}).Decode(&pending)
+	if sessionErr == nil {
+		if pending.SourceChannelID != *settings.SourceChannelID {
+			_, _ = animeSendMessage(b, userID, "<i>The storage channel changed. Restore the original channel before resuming anime links.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+			return nil
+		}
+		if running, _ := oldData["generation_running"].(bool); running {
+			return nil
+		}
+		kb := &gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: UnicodeButtons("RETRY"), CallbackData: "anime:retry"}}}}
+		prompt, err := animeSendMessage(b, userID, FormatSettingsPage("ANIME LINKS\nAn unfinished collection was recovered. Retry to resume without resending confirmed links."), &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: kb})
+		if err != nil || prompt == nil {
+			return err
+		}
+		if prevState != StateAnimeGenerating {
+			store.Clear(userID, userID)
+			store.UpdateData(userID, userID, map[string]any{"collected": pending.Items, "session_chat_id": userID, "panel_message_id": pending.PanelID, "prompt_message_id": pending.PromptID})
+		}
+		store.SetState(userID, userID, StateAnimeGenerating)
+		store.UpdateData(userID, userID, map[string]any{"generation_running": false, "generation_pending": true, "retry_prompt_id": prompt.MessageId})
+		if oldID, ok := database.ToInt64(oldData["retry_prompt_id"]); ok && oldID != prompt.MessageId {
+			safeDeleteMessage(b, userID, oldID)
+		}
+		safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
+		return nil
+	}
+	if !errors.Is(sessionErr, mongo.ErrNoDocuments) {
+		_, _ = animeSendMessage(b, userID, "<i>Could not check pending anime links. Try /anime again without starting a duplicate collection.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return sessionErr
+	}
+
 	prompt, err := animeRetryStep("send DM anime prompt", func() (*gotgbot.Message, error) {
 		return animeSendMessage(b, msg.Chat.Id, "<i>Send me the anime episode <b>message/file</b> you want to add.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	})
@@ -337,23 +377,46 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Link generation is already running."})
 			return nil
 		}
+		if settings.SourceChannelID == nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Storage is not configured.", ShowAlert: true})
+			return nil
+		}
+		panelID, _ := database.ToInt64(data["panel_message_id"])
+		promptID, _ := database.ToInt64(data["prompt_message_id"])
+		if err := createAnimeSession(context.Background(), db.DB, b.Id, userID, *settings.SourceChannelID, panelID, promptID, orderedAnimeItems(items)); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not safely save this collection. Use /anime to recover a pending collection.", ShowAlert: true})
+			return err
+		}
 		_, _ = q.Answer(b, nil)
 		store.SetState(userID, userID, StateAnimeGenerating)
 		store.UpdateData(userID, userID, map[string]any{"generation_running": true, "generation_pending": false, "retry_prompt_id": nil})
 		go runAnimeGeneration(b, userID, settings, db, store)
 		return nil
 
-	case "anime:retry":
+	case "anime:retry", "anime:retry_unsent", "anime:confirm_sent":
 		data := store.GetData(userID, userID)
 		if pending, _ := data["generation_pending"].(bool); !pending {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "There is no pending anime step.", ShowAlert: true})
 			return nil
 		}
+		if q.Data != "anime:retry" {
+			key, _ := data["review_key"].(string)
+			link, _ := data["review_link"].(string)
+			attempt, _ := data["review_attempt"].(string)
+			if key == "" || link == "" || attempt == "" {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "This review is no longer available.", ShowAlert: true})
+				return nil
+			}
+			if err := resolveAnimeLinkReview(context.Background(), db.DB, key, link, attempt, q.Data == "anime:confirm_sent"); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save review. Reopen /anime to check the latest status.", ShowAlert: true})
+				return err
+			}
+		}
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Resuming from the failed step..."})
 		if qMsg != nil {
 			safeDeleteMessage(b, qMsg.Chat.Id, qMsg.MessageId)
 		}
-		store.UpdateData(userID, userID, map[string]any{"generation_running": true, "generation_pending": false, "retry_prompt_id": nil})
+		store.UpdateData(userID, userID, map[string]any{"generation_running": true, "generation_pending": false, "retry_prompt_id": nil, "review_key": nil, "review_link": nil, "review_attempt": nil})
 		go runAnimeGeneration(b, userID, settings, db, store)
 		return nil
 	}
@@ -372,11 +435,22 @@ func pauseAnimeGeneration(b *gotgbot.Bot, store *fsm.MemoryStorage, userID, dmCh
 	if len(details) > 3000 {
 		details = details[:3000] + "..."
 	}
-	text := fmt.Sprintf("ANIME LINK GENERATION FAILED\nItem: %d\nError type: %s\n\nPress Retry to continue from the exact step where processing stopped.", itemIndex+1, details)
+	text := fmt.Sprintf("ANIME LINK GENERATION FAILED\nItem: %d\nError type: %s\n\nPress Retry to continue from the exact step where processing stopped.", itemIndex+1, html.EscapeString(details))
 	kb := &gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
 			{Text: UnicodeButtons("RETRY"), CallbackData: "anime:retry"},
 		}},
+	}
+	var review *animeUncertainDelivery
+	if errors.As(err, &review) {
+		store.UpdateData(userID, userID, map[string]any{"review_key": review.Key, "review_link": review.Link, "review_attempt": review.Attempt})
+		text = fmt.Sprintf("ANIME LINK NEEDS REVIEW\nItem: %d\n\nTelegram may already have accepted this link. Check the destination channel for this exact link before choosing.\n\n%s\n\nChoose CONFIRM SENT only if it is present; choose RETRY UNSENT only if it is absent.", itemIndex+1, html.EscapeString(review.Link))
+		kb.InlineKeyboard = [][]gotgbot.InlineKeyboardButton{
+			{{Text: UnicodeButtons("CONFIRM SENT"), CallbackData: "anime:confirm_sent"}},
+			{{Text: UnicodeButtons("RETRY UNSENT"), CallbackData: "anime:retry_unsent"}},
+		}
+	} else {
+		store.UpdateData(userID, userID, map[string]any{"review_key": nil, "review_link": nil, "review_attempt": nil})
 	}
 	prompt, pErr := animeRetryStep("send DM retry prompt", func() (*gotgbot.Message, error) {
 		return animeSendMessage(b, dmChatID, FormatSettingsPage(text), &gotgbot.SendMessageOpts{ReplyMarkup: kb, ParseMode: "HTML"})
@@ -417,89 +491,28 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 	}
 
 	bg := context.Background()
-	repo := database.NewFileRepository(db.DB)
 	me, err := animeRetryStep("bot identity lookup", func() (*gotgbot.User, error) {
 		return services.GetBotIdentity(b)
 	})
-	if err != nil || me == nil {
+	if err != nil || me == nil || me.Username == "" {
 		pauseAnimeGeneration(b, store, userID, dmChatID, index, fmt.Errorf("bot identity lookup failed: %w", err))
 		return
 	}
 
 	for index < len(collected) {
 		item := collected[index]
-		if item.SourceMessageID == 0 {
-			copied, cErr := animeRetryStep(fmt.Sprintf("copy item %d to storage", index+1), func() (*gotgbot.MessageId, error) {
-				return b.CopyMessageWithContext(bg, *settings.SourceChannelID, item.OriginalChatID, item.OriginalMessageID, nil)
-			})
-			if cErr != nil {
-				store.UpdateData(userID, userID, map[string]any{"collected": collected, "generation_index": index})
-				pauseAnimeGeneration(b, store, userID, dmChatID, index, cErr)
-				return
-			}
-			item.SourceMessageID = copied.MessageId
+		sentID, attempt, deliveryErr := deliverAnimeLink(bg, b, db.DB, *settings.SourceChannelID, me.Username, item)
+		if sentID > 0 {
+			// Preserve a known Telegram acknowledgement even if MongoDB is temporarily down.
+			item.LinkMessageID = sentID
+			item.LinkAttempt = attempt
 			collected[index] = item
-			store.UpdateData(userID, userID, map[string]any{"collected": collected})
+			store.UpdateData(userID, userID, map[string]any{"collected": append([]animeCollectedItem(nil), collected...)})
 		}
-
-		if item.RecordKey == "" {
-			rec, rErr := animeRetryStep(fmt.Sprintf("save item %d record", index+1), func() (string, error) {
-				doc, e := repo.SaveFile(bg, item.SourceMessageID, nil, item.Buttons)
-				if e != nil {
-					return "", e
-				}
-				k, _ := doc["key"].(string)
-				return k, nil
-			})
-			if rErr != nil {
-				store.UpdateData(userID, userID, map[string]any{"collected": collected, "generation_index": index})
-				pauseAnimeGeneration(b, store, userID, dmChatID, index, rErr)
-				return
-			}
-			item.RecordKey = rec
-			collected[index] = item
-			store.UpdateData(userID, userID, map[string]any{"collected": collected})
-		}
-
-		tok, tErr := database.BuildDeeplinkToken(item.RecordKey)
-		if tErr != nil {
-			store.UpdateData(userID, userID, map[string]any{"collected": collected, "generation_index": index})
-			pauseAnimeGeneration(b, store, userID, dmChatID, index, tErr)
+		if deliveryErr != nil {
+			store.UpdateData(userID, userID, map[string]any{"generation_index": index})
+			pauseAnimeGeneration(b, store, userID, dmChatID, index, deliveryErr)
 			return
-		}
-		link := fmt.Sprintf("https://t.me/%s?start=%s", me.Username, tok)
-
-		if item.LinkMessageID == 0 {
-			caption := item.ReplyText
-			if caption == "" {
-				caption = item.FileName
-			}
-			if caption == "" {
-				caption = "File"
-			}
-			prefix := link + "\n\n"
-			prefixUTF16 := int64(len(utf16.Encode([]rune(prefix))))
-			var shifted []gotgbot.MessageEntity
-			for _, ent := range item.ReplyEntities {
-				cp := ent
-				cp.Offset += prefixUTF16
-				shifted = append(shifted, cp)
-			}
-			sentPost, sErr := animeRetryStep(fmt.Sprintf("send item %d link and caption", index+1), func() (*gotgbot.Message, error) {
-				return animeSendMessage(b, AnimeLinksChatID, prefix+caption, &gotgbot.SendMessageOpts{
-					Entities:    shifted,
-					ReplyMarkup: copyLinkKeyboard(link),
-				})
-			})
-			if sErr != nil {
-				store.UpdateData(userID, userID, map[string]any{"collected": collected, "generation_index": index})
-				pauseAnimeGeneration(b, store, userID, dmChatID, index, sErr)
-				return
-			}
-			item.LinkMessageID = sentPost.MessageId
-			item.CaptionSent = true
-			collected[index] = item
-			store.UpdateData(userID, userID, map[string]any{"collected": collected})
 		}
 
 		safeDeleteMessage(b, item.OriginalChatID, item.OriginalMessageID)
@@ -514,6 +527,10 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 		}
 	}
 
+	if _, err := db.DB.Collection("anime_generation_sessions").DeleteOne(bg, bson.M{"_id": animeSessionKey(b.Id, userID)}); err != nil {
+		pauseAnimeGeneration(b, store, userID, dmChatID, index, err)
+		return
+	}
 	store.Clear(userID, userID)
 	if progressID > 0 {
 		_, _, _ = editMessageText(b, fmt.Sprintf("Anime links completed: %d/%d.", len(collected), len(collected)), &gotgbot.EditMessageTextOpts{
@@ -579,8 +596,12 @@ func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		fileName = msg.Document.FileName
 	}
 
+	originChatID, originMessageID, _ := extractForwardChannelOrigin(msg)
 	item := animeCollectedItem{
 		SourceMessageID:    srcID,
+		OriginChatID:       originChatID,
+		OriginMessageID:    originMessageID,
+		FileUniqueID:       animeMediaIdentity(msg),
 		FromStorageChannel: fromStorage,
 		OriginalChatID:     msg.Chat.Id,
 		OriginalMessageID:  msg.MessageId,
@@ -590,7 +611,7 @@ func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		FileName:           fileName,
 	}
 	for _, old := range collected {
-		if old.OriginalMessageID == item.OriginalMessageID && old.OriginalChatID == item.OriginalChatID {
+		if animeItemIdentity(old) == animeItemIdentity(item) {
 			return true
 		}
 	}

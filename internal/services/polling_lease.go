@@ -130,12 +130,12 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		}
 	}
 	// Validate the token only after restoring the previous owner's wait.
-	if bot.Username == "" {
+	if !validBotIdentity(&bot.User) {
 		me, err := bot.GetMeWithContext(leaseCtx, &gotgbot.GetMeOpts{RequestOpts: &gotgbot.RequestOpts{Timeout: 10 * time.Second}})
 		if err != nil {
 			return err
 		}
-		if me == nil || me.Id != bot.Id || !me.IsBot {
+		if !validBotIdentity(me) || me.Id != bot.Id || !me.IsBot {
 			return errors.New("invalid Telegram bot identity")
 		}
 		bot.User = *me

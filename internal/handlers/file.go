@@ -238,13 +238,14 @@ func currentCollectionPanel(q *gotgbot.CallbackQuery, store *fsm.MemoryStorage) 
 	}
 	data := store.GetData(msg.Chat.Id, q.From.Id)
 	field := "panel_message_id"
-	if q.Data == "anime:retry" {
+	isAnimeRetry := q.Data == "anime:retry" || q.Data == "anime:retry_unsent" || q.Data == "anime:confirm_sent"
+	if isAnimeRetry {
 		field = "retry_prompt_id"
 	}
 	id, ok := database.ToInt64(data[field])
 	st := store.GetState(msg.Chat.Id, q.From.Id)
 	if strings.HasPrefix(q.Data, "anime:") {
-		if msg.Chat.Id != q.From.Id || !(st == StateAnimeCollecting || (st == StateAnimeGenerating && q.Data == "anime:retry")) {
+		if msg.Chat.Id != q.From.Id || !(st == StateAnimeCollecting || (st == StateAnimeGenerating && isAnimeRetry)) {
 			return false
 		}
 	} else if st != StateFileCollecting {

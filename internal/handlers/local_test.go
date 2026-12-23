@@ -255,3 +255,96 @@ func TestLocalPublicStart(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestLocalAnimeDestinationJournal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cfg := &config.Settings{MongoDBURI: "mongodb://127.0.0.1:27099/?replicaSet=local", MongoDBDBName: "fixture_" + bson.NewObjectID().Hex()}
+	db := database.NewDatabase(cfg, true, false)
+	if err := db.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	defer db.DB.Drop(context.Background())
+	collection := db.DB.Collection("anime_link_deliveries")
+	link := "https://t.me/FixtureBot?start=AbC1234abcdefghijklmno"
+	for _, key := range []string{"sent", "failed", "uncertain", "checkpoint", "unsent"} {
+		if _, err := collection.InsertOne(ctx, bson.M{"_id": key, "state": "ready", "link": link}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(key string) animeLinkRecord {
+		t.Helper()
+		var rec animeLinkRecord
+		if err := collection.FindOne(ctx, bson.M{"_id": key}).Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	calls := 0
+	okSend := func() (*gotgbot.Message, error) {
+		calls++
+		return &gotgbot.Message{MessageId: 88}, nil
+	}
+	if id, _, err := publishAnimeLink(ctx, collection, "sent", read("sent"), 0, "", okSend); err != nil || id != 88 {
+		t.Fatal(id, err)
+	}
+	if id, _, err := publishAnimeLink(ctx, collection, "sent", read("sent"), 0, "", okSend); err != nil || id != 88 || calls != 1 {
+		t.Fatal(id, err, calls)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "failed", read("failed"), 0, "", func() (*gotgbot.Message, error) {
+		return nil, &gotgbot.TelegramError{Code: 403}
+	}); err == nil || read("failed").State != "ready" {
+		t.Fatal("confirmed rejection is not retryable", err)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "failed", read("failed"), 0, "", okSend); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "uncertain", read("uncertain"), 0, "", func() (*gotgbot.Message, error) {
+		return nil, context.DeadlineExceeded
+	}); err == nil || read("uncertain").State != "sending" {
+		t.Fatal("ambiguous response was not held", err)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "uncertain", read("uncertain"), 0, "", okSend); err == nil || calls != 2 {
+		t.Fatal("ambiguous response was sent again", err, calls)
+	}
+	if err := resolveAnimeLinkReview(ctx, db.DB, "uncertain", link, read("uncertain").Attempt, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "uncertain", read("uncertain"), 0, "", okSend); err != nil || calls != 2 {
+		t.Fatal("owner-confirmed link was resent", err, calls)
+	}
+	if err := updateAnimeLink(ctx, collection, "checkpoint", "ready", bson.M{"state": "sending", "attempt": "known-attempt"}); err != nil {
+		t.Fatal(err)
+	}
+	if id, _, err := publishAnimeLink(ctx, collection, "checkpoint", read("checkpoint"), 91, "known-attempt", okSend); err != nil || id != 91 || calls != 2 {
+		t.Fatal("known success did not recover without resending", id, err, calls)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "unsent", read("unsent"), 0, "", func() (*gotgbot.Message, error) {
+		return nil, context.DeadlineExceeded
+	}); err == nil {
+		t.Fatal("expected an uncertain delivery")
+	}
+	attempt := read("unsent").Attempt
+	if err := resolveAnimeLinkReview(ctx, db.DB, "unsent", link, "stale-attempt", false); err == nil {
+		t.Fatal("stale review was accepted")
+	}
+	if err := resolveAnimeLinkReview(ctx, db.DB, "unsent", link, attempt, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := publishAnimeLink(ctx, collection, "unsent", read("unsent"), 0, "", okSend); err != nil || calls != 3 {
+		t.Fatal("verified unsent link was not retried", err, calls)
+	}
+	items := []animeCollectedItem{{OriginalChatID: 15, OriginalMessageID: 33, FileUniqueID: "stable-file", ReplyText: "caption", ReplyEntities: []gotgbot.MessageEntity{{Type: "bold", Offset: 0, Length: 7}}}}
+	if err := createAnimeSession(ctx, db.DB, 1, 15, -10042, 55, 56, items); err != nil {
+		t.Fatal(err)
+	}
+	var restored animeGenerationSession
+	if err := db.DB.Collection("anime_generation_sessions").FindOne(ctx, bson.M{"_id": animeSessionKey(1, 15)}).Decode(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.Items) != 1 || restored.Items[0].FileUniqueID != "stable-file" || restored.Items[0].ReplyEntities[0].Length != 7 || restored.SourceChannelID != -10042 {
+		t.Fatal("durable collection was not restored")
+	}
+
+}
