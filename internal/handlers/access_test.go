@@ -9,6 +9,7 @@ import (
 	"github.com/ahirwarjay15/bot-go/internal/services"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdminCommandsRejectNonOwnerBeforeIO(t *testing.T) {
@@ -100,17 +101,47 @@ func TestSettingsHomeActualIdentityAndPlaceholder(t *testing.T) {
 func TestAnimeStableMediaAndOriginIdentity(t *testing.T) {
 	first := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 100, FileUniqueID: "same-file"}
 	repeated := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 101, FileUniqueID: "same-file"}
-	if animeDeliveryKey(1, first) != animeDeliveryKey(1, repeated) {
+	if animeDeliveryKey(1, "job-a", first) != animeDeliveryKey(1, "job-a", repeated) {
 		t.Fatal("same file can be published twice")
 	}
 	repeated.FileUniqueID = "another-file"
-	if animeDeliveryKey(1, first) == animeDeliveryKey(1, repeated) {
+	if animeDeliveryKey(1, "job-a", first) == animeDeliveryKey(1, "job-a", repeated) {
 		t.Fatal("distinct files would be skipped")
 	}
 	first.FileUniqueID, repeated.FileUniqueID = "", ""
 	first.OriginChatID, repeated.OriginChatID = -100, -100
 	first.OriginMessageID, repeated.OriginMessageID = 42, 42
-	if animeDeliveryKey(1, first) != animeDeliveryKey(1, repeated) {
+	if animeDeliveryKey(1, "job-a", first) != animeDeliveryKey(1, "job-a", repeated) {
 		t.Fatal("forwarded source duplicate not detected")
+	}
+}
+
+func TestAnimeDedupDoesNotSuppressNewCollection(t *testing.T) {
+	item := animeCollectedItem{FileUniqueID: "same-media"}
+	scopeA := animeCollectionScope(11, 100)
+	scopeB := animeCollectionScope(11, 101)
+	if animeDeliveryKey(1, scopeA, item) == animeDeliveryKey(1, scopeB, item) {
+		t.Fatal("completed collection suppresses a new job")
+	}
+	if animeDeliveryKey(1, scopeA, item) == animeDeliveryKey(1, animeCollectionScope(12, 100), item) {
+		t.Fatal("different owners share a checkpoint")
+	}
+	if animeDeliveryKey(1, scopeA, item) != animeDeliveryKey(1, animeCollectionScope(11, 100), item) {
+		t.Fatal("retry changed checkpoint")
+	}
+}
+
+func TestAnimeLegacySessionCheckpointAge(t *testing.T) {
+	start := time.Unix(100, 0)
+	old := animeLinkRecord{CreatedAt: start.Add(-time.Minute), UpdatedAt: start.Add(-time.Second)}
+	if animeLegacyRecordBelongsToSession(old, start) {
+		t.Fatal("historical send would suppress new collection")
+	}
+	old.UpdatedAt = start.Add(time.Second)
+	if !animeLegacyRecordBelongsToSession(old, start) {
+		t.Fatal("pending collection would resend an existing checkpoint")
+	}
+	if !animeLegacyRecordBelongsToSession(animeLinkRecord{}, start) {
+		t.Fatal("unknown checkpoint must not be replayed blindly")
 	}
 }

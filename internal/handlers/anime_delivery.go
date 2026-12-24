@@ -21,16 +21,23 @@ type animeGenerationSession struct {
 	PanelID         int64                `bson:"panel_id"`
 	PromptID        int64                `bson:"prompt_id"`
 	Items           []animeCollectedItem `bson:"items"`
+	DeliveryScope   string               `bson:"delivery_scope"`
+	CreatedAt       time.Time            `bson:"created_at"`
 }
 
 func animeSessionKey(botID, userID int64) string {
 	return fmt.Sprintf("%d:%d", botID, userID)
 }
 
+func animeCollectionScope(userID, panelID int64) string {
+	return fmt.Sprintf("%d:%d", userID, panelID)
+}
+
 func createAnimeSession(ctx context.Context, db *mongo.Database, botID, userID, source, panelID, promptID int64, items []animeCollectedItem) error {
 	_, err := db.Collection("anime_generation_sessions").InsertOne(ctx, bson.M{
 		"_id": animeSessionKey(botID, userID), "source_channel_id": source,
 		"panel_id": panelID, "prompt_id": promptID, "items": items, "created_at": time.Now().UTC(),
+		"delivery_scope": animeCollectionScope(userID, panelID),
 	})
 	return err
 }
@@ -77,6 +84,8 @@ type animeLinkRecord struct {
 	Link            string `bson:"link"`
 	MessageID       int64  `bson:"message_id"`
 	Attempt         string `bson:"attempt"`
+	CreatedAt       time.Time `bson:"created_at"`
+	UpdatedAt       time.Time `bson:"updated_at"`
 }
 
 type animeUncertainDelivery struct {
@@ -87,8 +96,40 @@ func (e *animeUncertainDelivery) Error() string { return "anime destination send
 
 var animeLinkLocks [256]sync.Mutex
 
-func animeDeliveryKey(botID int64, item animeCollectedItem) string {
-	return fmt.Sprintf("%d:%d:%s", botID, AnimeLinksChatID, animeItemIdentity(item))
+// Scope deduplication to one requested collection, not the lifetime of a file.
+// The same collection keeps the same key across retries and process restarts.
+func animeDeliveryKey(botID int64, scope string, item animeCollectedItem) string {
+	if scope == "" {
+		return fmt.Sprintf("%d:%d:%s", botID, AnimeLinksChatID, animeItemIdentity(item))
+	}
+	return fmt.Sprintf("%d:%d:collection:%s:%s", botID, AnimeLinksChatID, scope, animeItemIdentity(item))
+}
+
+func animeLegacyRecordBelongsToSession(rec animeLinkRecord, created time.Time) bool {
+	// Missing timestamps are ambiguous: preserve the old checkpoint rather
+	// than blindly replaying a possibly confirmed send.
+	return created.IsZero() || (rec.CreatedAt.IsZero() && rec.UpdatedAt.IsZero()) ||
+		(!rec.CreatedAt.IsZero() && !rec.CreatedAt.Before(created)) ||
+		(!rec.UpdatedAt.IsZero() && !rec.UpdatedAt.Before(created))
+}
+
+func animeSessionDeliveryKey(ctx context.Context, collection *mongo.Collection, botID, userID int64, session animeGenerationSession, item animeCollectedItem) (string, error) {
+	if session.DeliveryScope != "" {
+		return animeDeliveryKey(botID, session.DeliveryScope, item), nil
+	}
+	// Recover unfinished collections from the prior release without replaying
+	// their confirmed sends. Historical checkpoints from before this job must
+	// not suppress a new requested link.
+	legacyKey := animeDeliveryKey(botID, "", item)
+	var legacy animeLinkRecord
+	err := collection.FindOne(ctx, bson.M{"_id": legacyKey}).Decode(&legacy)
+	if err == nil && animeLegacyRecordBelongsToSession(legacy, session.CreatedAt) {
+		return legacyKey, nil
+	}
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return "", err
+	}
+	return animeDeliveryKey(botID, animeCollectionScope(userID, session.PanelID), item), nil
 }
 
 func updateAnimeLink(ctx context.Context, collection *mongo.Collection, key, state string, fields bson.M) error {
@@ -163,16 +204,20 @@ func publishAnimeLink(ctx context.Context, collection *mongo.Collection, key str
 	return post.MessageId, attempt, err
 }
 
-func deliverAnimeLink(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, source int64, username string, item animeCollectedItem) (int64, string, error) {
-	key := animeDeliveryKey(b.Id, item)
+func deliverAnimeLink(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, userID int64, session animeGenerationSession, username string, item animeCollectedItem) (int64, string, error) {
+	collection := db.Collection("anime_link_deliveries")
+	key, err := animeSessionDeliveryKey(ctx, collection, b.Id, userID, session, item)
+	if err != nil {
+		return 0, "", fmt.Errorf("resolve anime delivery checkpoint: %w", err)
+	}
+	source := session.SourceChannelID
 	digest := sha256.Sum256([]byte(key))
 	lock := &animeLinkLocks[digest[0]]
 	lock.Lock()
 	defer lock.Unlock()
 
-	collection := db.Collection("anime_link_deliveries")
 	var rec animeLinkRecord
-	err := collection.FindOneAndUpdate(ctx, bson.M{"_id": key},
+	err = collection.FindOneAndUpdate(ctx, bson.M{"_id": key},
 		bson.M{"$setOnInsert": bson.M{"state": "ready", "source_message_id": item.SourceMessageID, "created_at": time.Now().UTC()}},
 		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&rec)
 	if mongo.IsDuplicateKeyError(err) {

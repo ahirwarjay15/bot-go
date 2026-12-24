@@ -425,6 +425,7 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 
 func pauseAnimeGeneration(b *gotgbot.Bot, store *fsm.MemoryStorage, userID, dmChatID int64, itemIndex int, err error) {
 	defer store.LockOwner(userID)()
+	slog.Warn("Anime link generation paused", "owner_id", userID, "item_index", itemIndex+1, "err", err)
 	details := fmt.Sprintf("%T", err)
 	store.UpdateData(userID, userID, map[string]any{
 		"generation_running":    false,
@@ -491,6 +492,16 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 	}
 
 	bg := context.Background()
+	var session animeGenerationSession
+	if err := db.DB.Collection("anime_generation_sessions").FindOne(bg, bson.M{"_id": animeSessionKey(b.Id, userID)}).Decode(&session); err != nil {
+		pauseAnimeGeneration(b, store, userID, dmChatID, index, fmt.Errorf("load anime collection checkpoint: %w", err))
+		return
+	}
+	if settings.SourceChannelID == nil || session.SourceChannelID != *settings.SourceChannelID || len(session.Items) != len(collected) {
+		pauseAnimeGeneration(b, store, userID, dmChatID, index, errors.New("anime collection checkpoint does not match current storage or items"))
+		return
+	}
+	slog.Info("Anime link generation started", "owner_id", userID, "items", len(collected), "resume_index", index)
 	me, err := animeRetryStep("bot identity lookup", func() (*gotgbot.User, error) {
 		return services.GetBotIdentity(b)
 	})
@@ -501,7 +512,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 
 	for index < len(collected) {
 		item := collected[index]
-		sentID, attempt, deliveryErr := deliverAnimeLink(bg, b, db.DB, *settings.SourceChannelID, me.Username, item)
+		sentID, attempt, deliveryErr := deliverAnimeLink(bg, b, db.DB, userID, session, me.Username, item)
 		if sentID > 0 {
 			// Preserve a known Telegram acknowledgement even if MongoDB is temporarily down.
 			item.LinkMessageID = sentID
@@ -531,6 +542,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 		pauseAnimeGeneration(b, store, userID, dmChatID, index, err)
 		return
 	}
+	slog.Info("Anime link generation completed", "owner_id", userID, "confirmed_items", len(collected))
 	store.Clear(userID, userID)
 	if progressID > 0 {
 		_, _, _ = editMessageText(b, fmt.Sprintf("Anime links completed: %d/%d.", len(collected), len(collected)), &gotgbot.EditMessageTextOpts{

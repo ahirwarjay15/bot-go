@@ -343,8 +343,30 @@ func TestLocalAnimeDestinationJournal(t *testing.T) {
 	if err := db.DB.Collection("anime_generation_sessions").FindOne(ctx, bson.M{"_id": animeSessionKey(1, 15)}).Decode(&restored); err != nil {
 		t.Fatal(err)
 	}
-	if len(restored.Items) != 1 || restored.Items[0].FileUniqueID != "stable-file" || restored.Items[0].ReplyEntities[0].Length != 7 || restored.SourceChannelID != -10042 {
+	if len(restored.Items) != 1 || restored.Items[0].FileUniqueID != "stable-file" || restored.Items[0].ReplyEntities[0].Length != 7 || restored.SourceChannelID != -10042 || restored.DeliveryScope != animeCollectionScope(15, 55) {
 		t.Fatal("durable collection was not restored")
+	}
+
+	oldKey := animeDeliveryKey(1, "", items[0])
+	if _, err := collection.InsertOne(ctx, bson.M{"_id": oldKey, "state": "sent", "created_at": restored.CreatedAt.Add(-time.Hour), "message_id": 999}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := restored
+	legacy.DeliveryScope = ""
+	key, err := animeSessionDeliveryKey(ctx, collection, 1, 15, legacy, items[0])
+	if err != nil || key == oldKey {
+		t.Fatal("historical send suppressed a new collection", key, err)
+	}
+	if _, err := collection.UpdateOne(ctx, bson.M{"_id": oldKey}, bson.M{"$set": bson.M{"updated_at": restored.CreatedAt.Add(time.Second)}}); err != nil {
+		t.Fatal(err)
+	}
+	key, err = animeSessionDeliveryKey(ctx, collection, 1, 15, legacy, items[0])
+	if err != nil || key != oldKey {
+		t.Fatal("unfinished legacy collection lost its checkpoint", key, err)
+	}
+	key, err = animeSessionDeliveryKey(ctx, collection, 1, 15, restored, items[0])
+	if err != nil || key == oldKey {
+		t.Fatal("new collection unexpectedly used old global key", key, err)
 	}
 
 }
