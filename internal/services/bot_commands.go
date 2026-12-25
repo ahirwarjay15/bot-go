@@ -29,22 +29,20 @@ var OwnerCommands = []gotgbot.BotCommand{
 	{Command: "ban", Description: "Ban a user by Telegram ID"},
 	{Command: "unban", Description: "Unban a user by Telegram ID"},
 	{Command: "cancel", Description: "Cancel the current operation"},
-	{Command: "setstart", Description: "Set the start message"},
-	{Command: "setstarttext", Description: "Set start message text"},
-	{Command: "setinvalid", Description: "Set invalid-post message"},
-	{Command: "setinvalidtext", Description: "Set invalid-post text"},
-	{Command: "setautodelete", Description: "Configure auto delete"},
-	{Command: "setautodeletemin", Description: "Set auto-delete minimum"},
-	{Command: "setnotice", Description: "Set notice message"},
-	{Command: "setafterdelete", Description: "Configure after-delete message"},
-	{Command: "setafterdeletetext", Description: "Set after-delete text"},
-	{Command: "setafterdeletebutton", Description: "Set after-delete button"},
-	{Command: "setshortener", Description: "Set shortener configuration"},
-	{Command: "addmod", Description: "Add a moderator (owner only)"},
-	{Command: "delmod", Description: "Remove a moderator (owner only)"},
-	{Command: "export", Description: "Export the complete database"},
-	{Command: "exportfiles", Description: "Export file records"},
-	{Command: "pbroadcast", Description: "Broadcast a message and pin it"},
+	{Command: "set_start", Description: "Set the start message"},
+	{Command: "set_start_text", Description: "Set start message text"},
+	{Command: "set_invalid", Description: "Set invalid-post message"},
+	{Command: "set_invalid_text", Description: "Set invalid-post text"},
+	{Command: "set_auto_delete", Description: "Configure auto delete"},
+	{Command: "set_auto_delete_time", Description: "Set auto-delete time"},
+	{Command: "set_notice", Description: "Set notice message"},
+	{Command: "set_after_delete", Description: "Configure after-delete message"},
+	{Command: "set_after_delete_text", Description: "Set after-delete text"},
+	{Command: "set_after_delete_button", Description: "Set after-delete button"},
+	{Command: "set_shortener", Description: "Set shortener configuration"},
+	{Command: "add_mod", Description: "Add a moderator (owner only)"},
+	{Command: "del_mod", Description: "Remove a moderator (owner only)"},
+	{Command: "pin_broadcast", Description: "Broadcast a message and pin it"},
 }
 
 func SetUserCommands(bot *gotgbot.Bot, userID int64) error {
@@ -111,4 +109,44 @@ func ConfigureBotCommands(ctx context.Context, bot *gotgbot.Bot, settings *confi
 		"moderators", len(modList),
 		"owners", len(ownerList),
 	)
+}
+
+// CanonicalCommand preserves old command spellings for existing integrations.
+func CanonicalCommand(command string) string {
+	switch command {
+	case "setstart":
+		return "set_start"
+	case "setstarttext":
+		return "set_start_text"
+	case "setinvalid":
+		return "set_invalid"
+	case "setinvalidtext":
+		return "set_invalid_text"
+	case "setautodelete":
+		return "set_auto_delete"
+	case "setautodeletemin":
+		return "set_auto_delete_time"
+	case "setnotice":
+		return "set_notice"
+	case "setafterdelete":
+		return "set_after_delete"
+	case "setafterdeletetext":
+		return "set_after_delete_text"
+	case "setafterdeletebutton":
+		return "set_after_delete_button"
+	case "setshortener":
+		return "set_shortener"
+	case "addmod":
+		return "add_mod"
+	case "delmod":
+		return "del_mod"
+	case "exportfiles":
+		return "export_files"
+	case "pbroadcast":
+		return "pin_broadcast"
+	case "setautodeletetime", "set_auto_delete_min", "setafterdeletetime", "set_after_delete_time":
+		return "set_auto_delete_time"
+	default:
+		return command
+	}
 }

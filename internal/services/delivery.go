@@ -535,13 +535,16 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	}
 
 	settingsByKey := make(map[string]bson.M)
-	cur, err := db.Collection("settings").Find(ctx, bson.M{
-		"$or": bson.A{
-			bson.M{"key": "auto_delete", "enabled": true},
-			bson.M{"key": "after_delete", "enabled": true},
-			bson.M{"key": "custom_buttons"},
-		},
-	})
+	filters := bson.A{
+		bson.M{"key": "auto_delete", "enabled": true},
+		bson.M{"key": "after_delete", "enabled": true},
+		bson.M{"key": "custom_buttons"},
+	}
+	blinkEnabled := ctx.Value(deliveryBlinkContextKey{}) != nil
+	if blinkEnabled {
+		filters = append(filters, bson.M{"key": "animation", "file_animation_text": bson.M{"$exists": true, "$ne": ""}})
+	}
+	cur, err := db.Collection("settings").Find(ctx, bson.M{"$or": filters})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -632,6 +635,7 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	}
 
 	var deliveryErr error
+	blinkPending := blinkEnabled
 	var delivered []int64
 	sentCount, failedCount := 0, 0
 	for _, item := range items {
@@ -646,6 +650,11 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 		opts := &gotgbot.CopyMessageOpts{}
 		if markup != nil {
 			opts.ReplyMarkup = markup
+		}
+		if blinkPending {
+			blinkPending = false
+			text, _ := settingsByKey["animation"]["file_animation_text"].(string)
+			sendDeliveryBlink(ctx, bot, userID, text)
 		}
 		sent, copyErr := bot.CopyMessageWithContext(ctx, userID, item.SourceChatID, item.SourceMessageID, opts)
 		if copyErr == nil && (sent == nil || sent.MessageId <= 0) {

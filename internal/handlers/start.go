@@ -1368,24 +1368,6 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 	return true, post != nil
 }
 
-func SendFileAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64) {
-	cfg := LoadAnimationConfig(ctx, db)
-	text, _ := cfg["file_animation_text"].(string)
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return
-	}
-	msg, err := bot.SendMessage(userID, text, &gotgbot.SendMessageOpts{
-		ParseMode:          "HTML",
-		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-	})
-	if err != nil || msg == nil {
-		return
-	}
-	time.Sleep(25 * time.Millisecond)
-	_, _ = bot.DeleteMessage(userID, msg.MessageId, nil)
-}
-
 func cleanupPreviousFileCollection(bot *gotgbot.Bot, store *fsm.MemoryStorage, chatID, userID int64) {
 	if store == nil {
 		return
@@ -1487,8 +1469,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		if !claimed {
 			return nil
 		}
-		SendFileAnimation(bg, b, db.DB, msg.Chat.Id)
-		sent, failed, err := DeliverPayload(bg, b, db, settings, msg.Chat.Id, payload, record, requestKey)
+		sent, failed, err := DeliverPayload(services.WithDeliveryBlink(bg), b, db, settings, msg.Chat.Id, payload, record, requestKey)
 		if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 			slog.Error("Delivery checkpoint failed", "err", finishErr)
 		}
@@ -2002,8 +1983,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	if sepAnimID > 0 {
 		safeDeleteMessage(b, userID, sepAnimID)
 	}
-	SendFileAnimation(bg, b, db.DB, userID)
-	sent, failed, err := DeliverPayload(bg, b, db, settings, userID, payload, record, requestKey)
+	sent, failed, err := DeliverPayload(services.WithDeliveryBlink(bg), b, db, settings, userID, payload, record, requestKey)
 	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 		slog.Error("Delivery checkpoint failed", "err", finishErr)
 	}

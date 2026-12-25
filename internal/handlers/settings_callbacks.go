@@ -88,7 +88,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	userID := q.From.Id
 
 	pending := store.GetData(chatID, userID)
-	if state := store.GetState(chatID, userID); strings.HasPrefix(state, "AnimeStates:") || strings.HasPrefix(state, "FileStates:") || state == StateShortenerWaitingURL || strings.HasPrefix(state, "BatchState:") {
+	if state := store.GetState(chatID, userID); state == StateAnimeChannel || strings.HasPrefix(state, "AnimeStates:") || strings.HasPrefix(state, "FileStates:") || state == StateShortenerWaitingURL || strings.HasPrefix(state, "BatchState:") {
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Finish or cancel the active operation first."})
 		return nil
 	}
@@ -622,6 +622,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	case action == "start":
 		RenderStart(bg, b, q, db.DB)
 
+	case action == "start_toggle":
+		var cfg bson.M
+		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "start_message"}).Decode(&cfg)
+		enabled := true
+		if v, ok := cfg["enabled"].(bool); ok { enabled = v }
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": !enabled}, bson.M{"text": DefaultSettingsStartText}); err != nil { return err }
+		RenderStart(bg, b, q, db.DB)
+
 	case action == "start_text":
 		RenderStartText(b, q)
 
@@ -801,47 +809,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	case action == "auto_toggle":
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
-		curEn, _ := cfg["enabled"].(bool)
-		if !curEn {
-			_ = PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": true}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice})
-			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
-		} else {
-			var afterCfg bson.M
-			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}}).Decode(&afterCfg)
-			aText, _ := afterCfg["text"].(string)
-			if aText == "" {
-				aText = DefaultSettingsAfterText
-			}
-			aBtn, _ := afterCfg["button_text"].(string)
-			if aBtn == "" {
-				aBtn = DefaultSettingsAfterButton
-			}
-			aEn, _ := afterCfg["enabled"].(bool)
-			cbEn, _ := afterCfg["callback_button_enabled"].(bool)
-			cbText, _ := afterCfg["callback_button_text"].(string)
-			snapshot := bson.M{
-				"enabled":                 aEn,
-				"text":                    aText,
-				"button_text":             aBtn,
-				"callback_button_enabled": cbEn,
-				"callback_button_text":    cbText,
-			}
-			if _, err := db.DB.Collection("tasks").UpdateMany(
-				bg,
-				bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}},
-				bson.M{"$set": bson.M{"after_delete_snapshot": snapshot}},
-			); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
-			if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": false}, nil); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
-			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, nil); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
+		cur, _ := cfg["enabled"].(bool)
+		if err := setAutoDeleteEnabled(bg, db.DB, !cur); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
 		}
 		RenderAuto(bg, b, q, db.DB)
 
@@ -932,48 +903,12 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		RenderAfter(bg, b, q, db.DB)
 
 	case action == "after_toggle":
-		var auto bson.M
-		if db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete", "enabled": true}).Decode(&auto) != nil {
-			if qMsg != nil {
-				TrackedAnswer(b, store, qMsg.Chat.Id, userID, "After Delete only works when Auto Delete is enabled.", "", nil)
-			}
-			RenderAfter(bg, b, q, db.DB)
-			return nil
-		}
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete"}).Decode(&cfg)
-		if en, _ := cfg["enabled"].(bool); en {
-			aText, _ := cfg["text"].(string)
-			if aText == "" {
-				aText = DefaultSettingsAfterText
-			}
-			aBtn, _ := cfg["button_text"].(string)
-			if aBtn == "" {
-				aBtn = DefaultSettingsAfterButton
-			}
-			cbEn, _ := cfg["callback_button_enabled"].(bool)
-			cbText, _ := cfg["callback_button_text"].(string)
-			snapshot := bson.M{
-				"enabled":                 true,
-				"text":                    aText,
-				"button_text":             aBtn,
-				"callback_button_enabled": cbEn,
-				"callback_button_text":    cbText,
-			}
-			if _, err := db.DB.Collection("tasks").UpdateMany(
-				bg,
-				bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}},
-				bson.M{"$set": bson.M{"after_delete_snapshot": snapshot}},
-			); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
-			if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, nil); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
-		} else {
-			_ = PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": true}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
+		cur, _ := cfg["enabled"].(bool)
+		if err := setAfterDeleteEnabled(bg, db.DB, !cur); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Enable Auto Delete first, or try again if the setting could not be saved.", ShowAlert: true})
+			return nil
 		}
 		RenderAfter(bg, b, q, db.DB)
 

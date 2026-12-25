@@ -336,18 +336,18 @@ func TestLocalAnimeDestinationJournal(t *testing.T) {
 		t.Fatal("verified unsent link was not retried", err, calls)
 	}
 	items := []animeCollectedItem{{OriginalChatID: 15, OriginalMessageID: 33, FileUniqueID: "stable-file", ReplyText: "caption", ReplyEntities: []gotgbot.MessageEntity{{Type: "bold", Offset: 0, Length: 7}}}}
-	if err := createAnimeSession(ctx, db.DB, 1, 15, -10042, 55, 56, items); err != nil {
+	if err := createAnimeSession(ctx, db.DB, 1, 15, -10042, -10043, 55, 56, items); err != nil {
 		t.Fatal(err)
 	}
 	var restored animeGenerationSession
 	if err := db.DB.Collection("anime_generation_sessions").FindOne(ctx, bson.M{"_id": animeSessionKey(1, 15)}).Decode(&restored); err != nil {
 		t.Fatal(err)
 	}
-	if len(restored.Items) != 1 || restored.Items[0].FileUniqueID != "stable-file" || restored.Items[0].ReplyEntities[0].Length != 7 || restored.SourceChannelID != -10042 || restored.DeliveryScope != animeCollectionScope(15, 55) {
+	if len(restored.Items) != 1 || restored.Items[0].FileUniqueID != "stable-file" || restored.Items[0].ReplyEntities[0].Length != 7 || restored.SourceChannelID != -10042 || restored.DestinationChatID != -10043 || restored.DeliveryScope != animeCollectionScope(15, 55) {
 		t.Fatal("durable collection was not restored")
 	}
 
-	oldKey := animeDeliveryKey(1, "", items[0])
+	oldKey := animeDeliveryKey(1, -10043, "", items[0])
 	if _, err := collection.InsertOne(ctx, bson.M{"_id": oldKey, "state": "sent", "created_at": restored.CreatedAt.Add(-time.Hour), "message_id": 999}); err != nil {
 		t.Fatal(err)
 	}

@@ -189,6 +189,9 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		return true
 	}
 	value := strings.TrimSpace(msg.Text)
+	if strings.HasPrefix(field, "direct_") {
+		return handleDirectSettingInput(b, ctx, settings, db, store, field, value)
+	}
 
 	buttonLabelFields := map[string]bool{
 		"custom_button_text":         true,
@@ -1182,7 +1185,7 @@ func HandleSetStart(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings,
 	arg, ok := splitCommandArg(msg.Text)
 	low := strings.ToLower(arg)
 	if !ok || (low != "on" && low != "off") {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setstart on|off", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_start on|off", nil)
 		return nil
 	}
 	if err := PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultSettingsStartText, "button_enabled": false, "button_text": "", "button_url": "", "about_enabled": true}); err != nil {
@@ -1204,7 +1207,7 @@ func HandleSetStartText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	}
 	arg, ok := splitCommandArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setstarttext TEXT", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_start_text TEXT", nil)
 		return nil
 	}
 	if err := PatchSetting(bg, db.DB, "start_message", bson.M{"text": arg}, bson.M{"enabled": true}); err != nil {
@@ -1227,7 +1230,7 @@ func HandleSetInvalid(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 	arg, ok := splitCommandArg(msg.Text)
 	low := strings.ToLower(arg)
 	if !ok || (low != "on" && low != "off") {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setinvalid on|off", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_invalid on|off", nil)
 		return nil
 	}
 	if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"enabled": low == "on"}, bson.M{"text": DefaultInvalid, "about_enabled": false}); err != nil {
@@ -1249,10 +1252,10 @@ func HandleSetInvalidText(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	}
 	arg, ok := splitCommandArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setinvalidtext TEXT", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_invalid_text TEXT", nil)
 		return nil
 	}
-	if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": arg}, bson.M{"enabled": false}); err != nil {
+	if err := PatchSetting(bg, db.DB, "invalid_post", bson.M{"text": arg}, bson.M{"enabled": true, "about_enabled": false}); err != nil {
 		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 		return err
 	}
@@ -1272,27 +1275,12 @@ func HandleSetAutoDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 	arg, ok := splitCommandArg(msg.Text)
 	low := strings.ToLower(arg)
 	if !ok || (low != "on" && low != "off") {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setautodelete on|off", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_auto_delete on|off", nil)
 		return nil
 	}
-	turningOn := low == "on"
-	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"enabled": turningOn}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice}); err != nil {
+	if err := setAutoDeleteEnabled(bg, db.DB, low == "on"); err != nil {
 		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 		return err
-	}
-	if !turningOn {
-		if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
-			return err
-		}
-		if _, err := db.DB.Collection("tasks").UpdateMany(
-			bg,
-			bson.M{"kind": "delete_delivery", "status": bson.M{"$in": bson.A{"pending", "processing"}}},
-			bson.M{"$set": bson.M{"status": "cancelled", "cancelled_at": time.Now().UTC()}},
-		); err != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
-			return err
-		}
 	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ Auto Delete setting updated.", nil)
 	return nil
@@ -1344,10 +1332,10 @@ func HandleSetNotice(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings
 	}
 	arg, ok := splitCommandArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setnotice TEXT", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_notice TEXT", nil)
 		return nil
 	}
-	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": arg}, bson.M{"enabled": false, "minutes": 5}); err != nil {
+	if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": arg, "notice_entities": bson.A{}}, bson.M{"enabled": false, "minutes": 5}); err != nil {
 		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 		return err
 	}
@@ -1367,22 +1355,11 @@ func HandleSetAfterDelete(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	arg, ok := splitCommandArg(msg.Text)
 	low := strings.ToLower(arg)
 	if !ok || (low != "on" && low != "off") {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setafterdelete on|off", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_after_delete on|off", nil)
 		return nil
 	}
-	turningOn := low == "on"
-	var auto bson.M
-	hasAuto := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete", "enabled": true}).Decode(&auto) == nil
-	if turningOn && !hasAuto {
-		if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
-			return err
-		}
-		_, _ = b.SendMessage(msg.Chat.Id, "Enable Auto Delete before enabling After Delete.", nil)
-		return nil
-	}
-	if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"enabled": turningOn}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton}); err != nil {
-		_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+	if err := setAfterDeleteEnabled(bg, db.DB, low == "on"); err != nil {
+		_, _ = b.SendMessage(msg.Chat.Id, "Enable Auto Delete first, or try again if the setting could not be saved.", nil)
 		return err
 	}
 	_, _ = b.SendMessage(msg.Chat.Id, "✨ After Delete setting updated.", nil)
@@ -1400,7 +1377,7 @@ func HandleSetAfterDeleteText(b *gotgbot.Bot, ctx *ext.Context, settings *config
 	}
 	arg, ok := splitCommandArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setafterdeletetext TEXT", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_after_delete_text TEXT", nil)
 		return nil
 	}
 	if err := PatchSetting(bg, db.DB, "after_delete", bson.M{"text": arg}, bson.M{"enabled": false, "button_text": DefaultSettingsAfterButton}); err != nil {
@@ -1422,7 +1399,7 @@ func HandleSetAfterDeleteButton(b *gotgbot.Bot, ctx *ext.Context, settings *conf
 	}
 	arg, ok := splitCommandArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setafterdeletebutton BUTTON_TEXT", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_after_delete_button BUTTON_TEXT", nil)
 		return nil
 	}
 	if !ValidButtonText(arg) {
@@ -1448,10 +1425,10 @@ func HandleSetShortener(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	}
 	parts := strings.Fields(msg.Text)
 	if len(parts) < 3 {
-		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /setshortener API_URL API_TOKEN", nil)
+		_, _ = b.SendMessage(msg.Chat.Id, "Usage: /set_shortener API_URL API_TOKEN", nil)
 		return nil
 	}
-	apiURL := parts[1]
+	apiURL := NormalizeHTTPURL(parts[1])
 	apiToken := strings.TrimSpace(strings.Join(parts[2:], " "))
 	parsed, err := url.Parse(apiURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {

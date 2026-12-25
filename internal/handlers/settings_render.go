@@ -257,11 +257,15 @@ func RenderStart(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, 
 	var cfg bson.M
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "start_message"}).Decode(&cfg)
 	capS, medS, abS := StartStatusLines(cfg)
-	_, _ = db.Collection("settings").UpdateOne(ctx, bson.M{"key": "start_message"}, bson.M{"$set": bson.M{"enabled": true}}, options.UpdateOne().SetUpsert(true))
-	text := fmt.Sprintf("START MESSAGE\n\nCustomize bot's start message using the following options.\n\nCaption: %s\nMedia: %s\nAbout: %s", capS, medS, abS)
+	enabled := true
+	if v, ok := cfg["enabled"].(bool); ok { enabled = v }
+	status, toggle := "Enabled", "DISABLE"
+	if !enabled { status, toggle = "Disabled", "ENABLE" }
+	text := fmt.Sprintf("START MESSAGE\n\nCustomize bot's start message using the following options.\n\nStatus: %s\nCaption: %s\nMedia: %s\nAbout: %s", status, capS, medS, abS)
 	EditSettingsPage(b, q, text, SettingsKB([][]kbButton{
 		{{"CAPTION", "settings:start_text"}, {"MEDIA", "settings:start_poster"}},
 		{{"BUTTONS", "settings:start_button"}, {"ABOUT", "settings:start_about_toggle"}},
+		{{toggle, "settings:start_toggle"}},
 		{{"❮❮ BACK", "settings:home"}},
 	}))
 }
@@ -466,7 +470,9 @@ func RenderAfter(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, 
 func RenderInvalid(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
 	var cfg bson.M
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "invalid_post"}).Decode(&cfg)
-	_, _ = db.Collection("settings").UpdateOne(ctx, bson.M{"key": "invalid_post"}, bson.M{"$set": bson.M{"enabled": true}}, options.UpdateOne().SetUpsert(true))
+	enabled, _ := cfg["enabled"].(bool)
+	status, toggle := "Disabled", "ENABLE"
+	if enabled { status, toggle = "Enabled", "DISABLE" }
 	capText, _ := cfg["text"].(string)
 	capStatus := "Added ✅"
 	if capText == "" || capText == DefaultInvalid {
@@ -480,10 +486,11 @@ func RenderInvalid(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery
 	if en, _ := cfg["about_enabled"].(bool); en {
 		aboutStatus = "Enabled ✅"
 	}
-	text := fmt.Sprintf("INVALID MESSAGE\n\n<i>Customize your bot's Invalid Message using the following options.</i>\n\n<i>Caption: %s\nMedia: %s\nAbout: %s</i>", capStatus, mediaStatus, aboutStatus)
+	text := fmt.Sprintf("INVALID MESSAGE\n\n<i>Customize your bot's Invalid Message using the following options.</i>\n\n<i>Status: %s\nCaption: %s\nMedia: %s\nAbout: %s</i>", status, capStatus, mediaStatus, aboutStatus)
 	EditSettingsPage(b, q, text, SettingsKB([][]kbButton{
 		{{"CAPTION", "settings:invalid_text"}, {"MEDIA", "settings:invalid_poster"}},
 		{{"BUTTONS", "settings:invalid_button"}, {"ABOUT", "settings:invalid_about_toggle"}},
+		{{toggle, "settings:invalid_toggle"}},
 		{{"❮❮ BACK", "settings:home"}},
 	}))
 }

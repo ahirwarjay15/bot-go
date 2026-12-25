@@ -225,12 +225,12 @@ func runDailyDatabaseCleanupWorker(ctx context.Context, db *mongo.Database, bot 
 	}
 }
 
-func isAnimeChat(ctx *ext.Context) bool {
-	if ctx.EffectiveChat != nil && ctx.EffectiveChat.Id == bothandlers.AnimeLinksChatID {
+func isAnimeChat(b *gotgbot.Bot, ctx *ext.Context) bool {
+	if ctx.EffectiveChat != nil && bothandlers.IsAnimeLinksChannel(b.Id, ctx.EffectiveChat.Id) {
 		return true
 	}
 	if ctx.CallbackQuery != nil && ctx.CallbackQuery.Message != nil {
-		if ctx.CallbackQuery.Message.GetChat().Id == bothandlers.AnimeLinksChatID {
+		if bothandlers.IsAnimeLinksChannel(b.Id, ctx.CallbackQuery.Message.GetChat().Id) {
 			return true
 		}
 	}
@@ -248,7 +248,7 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 
 	guardNonAnime := func(fn func(*gotgbot.Bot, *ext.Context) error) func(*gotgbot.Bot, *ext.Context) error {
 		return func(b *gotgbot.Bot, ctx *ext.Context) error {
-			if isAnimeChat(ctx) {
+			if isAnimeChat(b, ctx) {
 				return ext.EndGroups
 			}
 			return fn(b, ctx)
@@ -331,14 +331,14 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		if msg == nil {
 			return nil
 		}
-		if isAnimeChat(ctx) {
+		if isAnimeChat(b, ctx) {
 			return nil
 		}
 		isCommand := strings.HasPrefix(msg.Text, "/")
 		cmd := ""
 		if isCommand {
 			first := strings.Fields(msg.Text)[0]
-			cmd = strings.ToLower(strings.TrimPrefix(strings.SplitN(first, "@", 2)[0], "/"))
+			cmd = services.CanonicalCommand(strings.ToLower(strings.TrimPrefix(strings.SplitN(first, "@", 2)[0], "/")))
 		}
 
 		if msg.From != nil && services.IsOwner(msg.From.Id, settings) {
@@ -364,6 +364,9 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			if bothandlers.HandleFileCancel(b, ctx, store) {
 				return nil
 			}
+			if bothandlers.HandleAnimeChannelCancel(b, ctx, store) {
+				return nil
+			}
 			if bothandlers.HandleAnimeCancel(b, ctx, store) {
 				return nil
 			}
@@ -387,54 +390,59 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			if msg.From != nil && store.GetState(msg.Chat.Id, msg.From.Id) == bothandlers.StateShortenerWaitingURL {
 				store.Clear(msg.Chat.Id, msg.From.Id)
 			}
+			if handled, err := bothandlers.HandleDirectSettingPrompt(b, ctx, settings, db, store, cmd); handled {
+				return err
+			}
 			switch cmd {
 			case "file":
 				return bothandlers.HandleFileCommand(b, ctx, settings, db, store)
 			case "anime":
 				return bothandlers.HandleAnimeCommand(b, ctx, settings, db, store)
+			case "link_channel":
+				return bothandlers.HandleLinkChannelCommand(b, ctx, settings, db, store)
 			case "batch":
 				return bothandlers.HandleBatchCommand(b, ctx, settings, db, store)
 			case "ban":
 				return bothandlers.HandleBanUser(b, ctx, settings, db)
 			case "unban":
 				return bothandlers.HandleUnbanUser(b, ctx, settings, db)
-			case "addmod":
+			case "add_mod":
 				return bothandlers.HandleAddMod(b, ctx, settings, db)
-			case "delmod":
+			case "del_mod":
 				return bothandlers.HandleDelMod(b, ctx, settings, db)
 			case "stats":
 				return bothandlers.HandleStatsCommand(b, ctx, settings, db)
 			case "export":
 				return bothandlers.HandleExportDatabase(b, ctx, settings, db)
-			case "exportfiles":
+			case "export_files":
 				return bothandlers.HandleExportFiles(b, ctx, settings, db)
 			case "settings", "commands":
 				return bothandlers.HandleSettingsCommand(b, ctx, settings, db)
-			case "broadcast", "pbroadcast":
+			case "broadcast", "pin_broadcast":
 				return bothandlers.HandleBroadcastCommand(b, ctx, settings, db)
 			case "shortener":
 				return bothandlers.HandleShortenerCommand(b, ctx, settings, db, store)
-			case "setstart":
+			case "set_start":
 				return bothandlers.HandleSetStart(b, ctx, settings, db)
-			case "setstarttext":
+			case "set_start_text":
 				return bothandlers.HandleSetStartText(b, ctx, settings, db)
-			case "setinvalid":
+			case "set_invalid":
 				return bothandlers.HandleSetInvalid(b, ctx, settings, db)
-			case "setinvalidtext":
+			case "set_invalid_text":
 				return bothandlers.HandleSetInvalidText(b, ctx, settings, db)
-			case "setautodelete":
+			case "set_auto_delete":
 				return bothandlers.HandleSetAutoDelete(b, ctx, settings, db)
-			case "setautodeletemin":
+			case "set_auto_delete_time":
 				return bothandlers.HandleSetAutoDeleteMin(b, ctx, settings, db)
-			case "setnotice":
+			case "set_notice":
 				return bothandlers.HandleSetNotice(b, ctx, settings, db)
-			case "setafterdelete":
+			case "set_after_delete":
 				return bothandlers.HandleSetAfterDelete(b, ctx, settings, db)
-			case "setafterdeletetext":
+			case "set_after_delete_text":
 				return bothandlers.HandleSetAfterDeleteText(b, ctx, settings, db)
-			case "setafterdeletebutton":
+			case "set_after_delete_button":
 				return bothandlers.HandleSetAfterDeleteButton(b, ctx, settings, db)
-			case "setshortener":
+			case "set_shortener":
 				return bothandlers.HandleSetShortener(b, ctx, settings, db)
 			default:
 				return nil
@@ -442,6 +450,9 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		}
 
 		if bothandlers.HandleFileMessageInput(b, ctx, settings, store) {
+			return nil
+		}
+		if bothandlers.HandleAnimeChannelInput(b, ctx, settings, db, store) {
 			return nil
 		}
 		if bothandlers.HandleAnimeMessageInput(b, ctx, settings, store) {
@@ -550,6 +561,9 @@ func main() {
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
 		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
+			if _, err := bothandlers.LoadAnimeLinksChannel(ctx, db.DB, bot.Id); err != nil {
+				slog.Warn("Could not load anime links channel", "err", err)
+			}
 			startWorkers()
 			pollingReady.Store(true)
 			serviceReady.Store(databaseReady.Load() && pollingReady.Load())

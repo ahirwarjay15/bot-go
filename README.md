@@ -30,9 +30,9 @@ A Telegram file-delivery bot written in Go. It stores references to source-chann
 - **Auto-delete:** optionally schedule delivered messages for deletion after a configured interval.
 - **After-delete response:** optionally send a configured follow-up message/button after the delivery messages are deleted.
 - **Custom buttons and captions:** configure start/invalid messages, media, buttons, and related presentation settings through the settings interface.
-- **Broadcasts:** queue a message for registered active users, with a confirmation step and a delivery report. Owners can use `/pbroadcast` to request pinning of the broadcast copy.
+- **Broadcasts:** queue a message for registered active users, with a confirmation step and a delivery report. Owners can use `/pin_broadcast` to request pinning of the broadcast copy.
 - **Moderator administration:** manage moderators, ban/unban users, view statistics, and export database/file records.
-- **URL shortener integration:** configure an HTTP(S) shortener endpoint and API token through `/setshortener`.
+- **URL shortener integration:** configure an HTTP(S) shortener endpoint and API token through `/set_shortener`.
 - **Resilient background work:** supervised delivery and broadcast workers, interrupted-task recovery, and a MongoDB-backed polling lease.
 - **Operational endpoint:** exposes an HTTP health endpoint for hosting platforms such as Render.
 
@@ -181,29 +181,29 @@ The public command menu exposes `/start`. Only configured owners receive adminis
 | `/ban <telegram-user-id>` | Ban a user. |
 | `/unban <telegram-user-id>` | Unban a user. |
 | `/cancel` | Cancel the current interactive operation. |
-| `/setstart <text>` | Set the start message. |
-| `/setstarttext <text>` | Set the start message text. |
-| `/setinvalid <text>` | Set the invalid-post message. |
-| `/setinvalidtext <text>` | Set the invalid-post text. |
-| `/setautodelete on\|off` | Enable or disable Auto Delete. |
-| `/setautodeletemin <minutes>` | Set the Auto Delete interval. |
-| `/setnotice <text>` | Set the Auto Delete notice. |
-| `/setafterdelete on\|off` | Enable or disable the after-delete response. |
-| `/setafterdeletetext <text>` | Set the after-delete response text. |
-| `/setafterdeletebutton <text>` | Set the after-delete button text. |
-| `/setshortener <api-url> <api-token>` | Validate and configure the shortener provider. |
+| `/set_start on\|off` | Enable or disable the start message. |
+| `/set_start_text <text>` | Set the start message text. |
+| `/set_invalid on\|off` | Enable or disable the invalid-post message. |
+| `/set_invalid_text <text>` | Set the invalid-post text. |
+| `/set_auto_delete on\|off` | Enable or disable Auto Delete. |
+| `/set_auto_delete_time <minutes>` | Set the Auto Delete interval. |
+| `/set_notice <text>` | Set the Auto Delete notice. |
+| `/set_after_delete on\|off` | Enable or disable the after-delete response. |
+| `/set_after_delete_text <text>` | Set the after-delete response text. |
+| `/set_after_delete_button <text>` | Set the after-delete button text. |
+| `/set_shortener <api-url> <api-token>` | Validate and configure the shortener provider. |
 
 ### Owner only
 
 | Command | Description |
 |---|---|
-| `/pbroadcast` | Broadcast the replied-to message and request pinning of each delivered copy. |
-| `/addmod <telegram-user-id>` | Add a moderator. |
-| `/delmod <telegram-user-id>` | Remove a moderator. |
+| `/pin_broadcast` | Broadcast the replied-to message and request pinning of each delivered copy. |
+| `/add_mod <telegram-user-id>` | Add a moderator. |
+| `/del_mod <telegram-user-id>` | Remove a moderator. |
 | `/export` | Export database collections. |
-| `/exportfiles` | Export file records. |
+| `/export_files` | Export file records. |
 
-**Broadcast usage:** send or select the message to distribute, reply to it with `/broadcast` (or `/pbroadcast` as an owner), review the recipient count, and confirm using the inline confirmation buttons. Only one pending/active broadcast draft per administrator is allowed.
+**Broadcast usage:** send or select the message to distribute, reply to it with `/broadcast` (or `/pin_broadcast` as an owner), review the recipient count, and confirm using the inline confirmation buttons. Only one pending/active broadcast draft per administrator is allowed.
 
 **Auto Delete intervals:** `2`, `5`, `10`, `15`, `30`, `60`, `180`, `360`, `720`, or `1440` minutes. After Delete can only be enabled while Auto Delete is enabled. The settings panel also exposes additional presentation and force-join configuration.
 
@@ -291,3 +291,5 @@ GitHub Actions workflows in `.github/workflows/` run build, vet, tests, and modu
 ---
 
 For deployment-specific settings, keep the environment values in your hosting provider or secret manager rather than committing credentials to this repository.
+
+The first `/anime` requests a links channel with posting permission. `/link_channel` updates it; existing pending collections retain their original destination. `/link_channel`, `/export` and `/export_files` are owner-only hidden commands. Previous command spellings are accepted as hidden aliases. `/set_after_delete_time` is an alias of `/set_auto_delete_time` because After Delete uses the Auto Delete timer.

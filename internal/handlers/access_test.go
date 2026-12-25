@@ -101,17 +101,17 @@ func TestSettingsHomeActualIdentityAndPlaceholder(t *testing.T) {
 func TestAnimeStableMediaAndOriginIdentity(t *testing.T) {
 	first := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 100, FileUniqueID: "same-file"}
 	repeated := animeCollectedItem{OriginalChatID: 11, OriginalMessageID: 101, FileUniqueID: "same-file"}
-	if animeDeliveryKey(1, "job-a", first) != animeDeliveryKey(1, "job-a", repeated) {
+	if animeDeliveryKey(1, -10043, "job-a", first) != animeDeliveryKey(1, -10043, "job-a", repeated) {
 		t.Fatal("same file can be published twice")
 	}
 	repeated.FileUniqueID = "another-file"
-	if animeDeliveryKey(1, "job-a", first) == animeDeliveryKey(1, "job-a", repeated) {
+	if animeDeliveryKey(1, -10043, "job-a", first) == animeDeliveryKey(1, -10043, "job-a", repeated) {
 		t.Fatal("distinct files would be skipped")
 	}
 	first.FileUniqueID, repeated.FileUniqueID = "", ""
 	first.OriginChatID, repeated.OriginChatID = -100, -100
 	first.OriginMessageID, repeated.OriginMessageID = 42, 42
-	if animeDeliveryKey(1, "job-a", first) != animeDeliveryKey(1, "job-a", repeated) {
+	if animeDeliveryKey(1, -10043, "job-a", first) != animeDeliveryKey(1, -10043, "job-a", repeated) {
 		t.Fatal("forwarded source duplicate not detected")
 	}
 }
@@ -120,13 +120,13 @@ func TestAnimeDedupDoesNotSuppressNewCollection(t *testing.T) {
 	item := animeCollectedItem{FileUniqueID: "same-media"}
 	scopeA := animeCollectionScope(11, 100)
 	scopeB := animeCollectionScope(11, 101)
-	if animeDeliveryKey(1, scopeA, item) == animeDeliveryKey(1, scopeB, item) {
+	if animeDeliveryKey(1, -10043, scopeA, item) == animeDeliveryKey(1, -10043, scopeB, item) {
 		t.Fatal("completed collection suppresses a new job")
 	}
-	if animeDeliveryKey(1, scopeA, item) == animeDeliveryKey(1, animeCollectionScope(12, 100), item) {
+	if animeDeliveryKey(1, -10043, scopeA, item) == animeDeliveryKey(1, -10043, animeCollectionScope(12, 100), item) {
 		t.Fatal("different owners share a checkpoint")
 	}
-	if animeDeliveryKey(1, scopeA, item) != animeDeliveryKey(1, animeCollectionScope(11, 100), item) {
+	if animeDeliveryKey(1, -10043, scopeA, item) != animeDeliveryKey(1, -10043, animeCollectionScope(11, 100), item) {
 		t.Fatal("retry changed checkpoint")
 	}
 }
@@ -143,5 +143,15 @@ func TestAnimeLegacySessionCheckpointAge(t *testing.T) {
 	}
 	if !animeLegacyRecordBelongsToSession(animeLinkRecord{}, start) {
 		t.Fatal("unknown checkpoint must not be replayed blindly")
+	}
+}
+
+func TestAnimeDestinationSeparatesCheckpoints(t *testing.T) {
+	item := animeCollectedItem{FileUniqueID: "one"}
+	if animeDeliveryKey(1, -1001, "job", item) == animeDeliveryKey(1, -1002, "job", item) {
+		t.Fatal("different destinations share a checkpoint")
+	}
+	if animeChannelPickerKeyboard().Keyboard[0][0].RequestChat.RequestId != animeChannelRequestID {
+		t.Fatal("wrong channel picker request")
 	}
 }

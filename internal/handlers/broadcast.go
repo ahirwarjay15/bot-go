@@ -166,7 +166,7 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	if fields := strings.Fields(msg.Text); len(fields) > 0 {
 		cmdWord = strings.ToLower(strings.TrimPrefix(strings.SplitN(fields[0], "@", 2)[0], "/"))
 	}
-	pinAfterSend := cmdWord == "pbroadcast"
+	pinAfterSend := services.CanonicalCommand(cmdWord) == "pin_broadcast"
 	recipients, countErr := database.CountActiveUsers(bg, db.DB)
 	if countErr != nil {
 		return countErr

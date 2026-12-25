@@ -18,6 +18,7 @@ import (
 
 type animeGenerationSession struct {
 	SourceChannelID int64                `bson:"source_channel_id"`
+	DestinationChatID int64              `bson:"destination_chat_id"`
 	PanelID         int64                `bson:"panel_id"`
 	PromptID        int64                `bson:"prompt_id"`
 	Items           []animeCollectedItem `bson:"items"`
@@ -33,9 +34,9 @@ func animeCollectionScope(userID, panelID int64) string {
 	return fmt.Sprintf("%d:%d", userID, panelID)
 }
 
-func createAnimeSession(ctx context.Context, db *mongo.Database, botID, userID, source, panelID, promptID int64, items []animeCollectedItem) error {
+func createAnimeSession(ctx context.Context, db *mongo.Database, botID, userID, source, destination, panelID, promptID int64, items []animeCollectedItem) error {
 	_, err := db.Collection("anime_generation_sessions").InsertOne(ctx, bson.M{
-		"_id": animeSessionKey(botID, userID), "source_channel_id": source,
+		"_id": animeSessionKey(botID, userID), "source_channel_id": source, "destination_chat_id": destination,
 		"panel_id": panelID, "prompt_id": promptID, "items": items, "created_at": time.Now().UTC(),
 		"delivery_scope": animeCollectionScope(userID, panelID),
 	})
@@ -98,11 +99,11 @@ var animeLinkLocks [256]sync.Mutex
 
 // Scope deduplication to one requested collection, not the lifetime of a file.
 // The same collection keeps the same key across retries and process restarts.
-func animeDeliveryKey(botID int64, scope string, item animeCollectedItem) string {
+func animeDeliveryKey(botID, destination int64, scope string, item animeCollectedItem) string {
 	if scope == "" {
-		return fmt.Sprintf("%d:%d:%s", botID, AnimeLinksChatID, animeItemIdentity(item))
+		return fmt.Sprintf("%d:%d:%s", botID, destination, animeItemIdentity(item))
 	}
-	return fmt.Sprintf("%d:%d:collection:%s:%s", botID, AnimeLinksChatID, scope, animeItemIdentity(item))
+	return fmt.Sprintf("%d:%d:collection:%s:%s", botID, destination, scope, animeItemIdentity(item))
 }
 
 func animeLegacyRecordBelongsToSession(rec animeLinkRecord, created time.Time) bool {
@@ -115,12 +116,12 @@ func animeLegacyRecordBelongsToSession(rec animeLinkRecord, created time.Time) b
 
 func animeSessionDeliveryKey(ctx context.Context, collection *mongo.Collection, botID, userID int64, session animeGenerationSession, item animeCollectedItem) (string, error) {
 	if session.DeliveryScope != "" {
-		return animeDeliveryKey(botID, session.DeliveryScope, item), nil
+		return animeDeliveryKey(botID, session.DestinationChatID, session.DeliveryScope, item), nil
 	}
 	// Recover unfinished collections from the prior release without replaying
 	// their confirmed sends. Historical checkpoints from before this job must
 	// not suppress a new requested link.
-	legacyKey := animeDeliveryKey(botID, "", item)
+	legacyKey := animeDeliveryKey(botID, session.DestinationChatID, "", item)
 	var legacy animeLinkRecord
 	err := collection.FindOne(ctx, bson.M{"_id": legacyKey}).Decode(&legacy)
 	if err == nil && animeLegacyRecordBelongsToSession(legacy, session.CreatedAt) {
@@ -129,7 +130,7 @@ func animeSessionDeliveryKey(ctx context.Context, collection *mongo.Collection, 
 	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return "", err
 	}
-	return animeDeliveryKey(botID, animeCollectionScope(userID, session.PanelID), item), nil
+	return animeDeliveryKey(botID, session.DestinationChatID, animeCollectionScope(userID, session.PanelID), item), nil
 }
 
 func updateAnimeLink(ctx context.Context, collection *mongo.Collection, key, state string, fields bson.M) error {
@@ -291,9 +292,9 @@ func deliverAnimeLink(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, u
 	}
 	return publishAnimeLink(ctx, collection, key, rec, 0, "", func() (*gotgbot.Message, error) {
 		return animeRetryStep("send anime destination link", func() (*gotgbot.Message, error) {
-			return animeSendMessage(b, AnimeLinksChatID, prefix+caption, &gotgbot.SendMessageOpts{
+			return animeSendMessageMode(b, session.DestinationChatID, prefix+caption, &gotgbot.SendMessageOpts{
 				Entities: shifted, ReplyMarkup: copyLinkKeyboard(rec.Link),
-			})
+			}, true)
 		})
 	})
 }

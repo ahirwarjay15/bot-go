@@ -102,7 +102,7 @@ func HandleAddMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 	}
 	uid, ok := parsePositiveIDArg(msg.Text)
 	if !ok {
-		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /addmod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /add_mod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
 	if services.IsOwner(uid, settings) {
@@ -152,12 +152,12 @@ func HandleDelMod(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, d
 		}
 	}
 	if !isDigits {
-		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /delmod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /del_mod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
 	uid, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || uid < 0 {
-		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /delmod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		_, _ = b.SendMessage(msg.Chat.Id, "<i>Usage: /del_mod <code>TELEGRAM_USER_ID</code></i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
 	res, err := db.DB.Collection("moderators").DeleteOne(context.Background(), bson.M{"user_id": uid})

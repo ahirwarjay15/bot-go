@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	AnimeLinksChatID     int64 = -1005822555597
 	StateAnimeWaiting          = "AnimeStates:waiting_for_message"
 	StateAnimeCollecting       = "AnimeStates:collecting"
 	StateAnimeGenerating       = "AnimeStates:generating"
@@ -86,6 +85,10 @@ func orderedAnimeItems(items []animeCollectedItem) []animeCollectedItem {
 }
 
 func animeSendMessage(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
+	return animeSendMessageMode(b, chatID, text, opts, false)
+}
+
+func animeSendMessageMode(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.SendMessageOpts, destination bool) (*gotgbot.Message, error) {
 	animeSendMu.Lock()
 	mu, ok := animeSendLocks[chatID]
 	if !ok {
@@ -98,7 +101,7 @@ func animeSendMessage(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.S
 	defer mu.Unlock()
 
 	minInterval := 1050 * time.Millisecond
-	if chatID == AnimeLinksChatID {
+	if destination {
 		minInterval = 3100 * time.Millisecond
 	}
 	animeSendMu.Lock()
@@ -117,7 +120,7 @@ func animeSendMessage(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.S
 		opts.LinkPreviewOptions = &gotgbot.LinkPreviewOptions{IsDisabled: true}
 	}
 	ctx := context.Background()
-	if chatID == AnimeLinksChatID {
+	if destination {
 		ctx = services.CustomContent(ctx)
 	}
 	msg, err := b.SendMessageWithContext(ctx, chatID, text, opts)
@@ -250,10 +253,23 @@ func HandleAnimeCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	oldData := store.GetData(userID, userID)
 	prevState := store.GetState(userID, userID)
 
+	destination, destErr := LoadAnimeLinksChannel(context.Background(), db.DB, b.Id)
+	if destErr != nil {
+		_, _ = animeSendMessage(b, userID, "<i>Could not load the links channel. Please try /anime again.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return destErr
+	}
+	if destination == 0 {
+		return beginAnimeChannelSetup(b, msg, store, true)
+	}
+
 	// A generated collection is durable until every distinct destination link is confirmed.
 	var pending animeGenerationSession
 	sessionErr := db.DB.Collection("anime_generation_sessions").FindOne(context.Background(), bson.M{"_id": animeSessionKey(b.Id, userID)}).Decode(&pending)
 	if sessionErr == nil {
+		if pending.DestinationChatID == 0 {
+			// Legacy sessions must be explicitly assigned to their original destination.
+			return beginAnimeChannelSetup(b, msg, store, true)
+		}
 		if pending.SourceChannelID != *settings.SourceChannelID {
 			_, _ = animeSendMessage(b, userID, "<i>The storage channel changed. Restore the original channel before resuming anime links.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 			return nil
@@ -297,6 +313,7 @@ func HandleAnimeCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		"prompt_chat_id":    prompt.Chat.Id,
 		"collected":         []animeCollectedItem{},
 		"session_chat_id":   msg.Chat.Id,
+		"anime_destination_chat_id": destination,
 	})
 
 	oldPChat, ok := database.ToInt64(oldData["prompt_chat_id"])
@@ -383,7 +400,12 @@ func HandleAnimeCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 		panelID, _ := database.ToInt64(data["panel_message_id"])
 		promptID, _ := database.ToInt64(data["prompt_message_id"])
-		if err := createAnimeSession(context.Background(), db.DB, b.Id, userID, *settings.SourceChannelID, panelID, promptID, orderedAnimeItems(items)); err != nil {
+		destination, _ := database.ToInt64(data["anime_destination_chat_id"])
+		if destination == 0 {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Set the links channel with /anime first.", ShowAlert: true})
+			return nil
+		}
+		if err := createAnimeSession(context.Background(), db.DB, b.Id, userID, *settings.SourceChannelID, destination, panelID, promptID, orderedAnimeItems(items)); err != nil {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not safely save this collection. Use /anime to recover a pending collection.", ShowAlert: true})
 			return err
 		}
@@ -497,7 +519,7 @@ func runAnimeGeneration(b *gotgbot.Bot, userID int64, settings *config.Settings,
 		pauseAnimeGeneration(b, store, userID, dmChatID, index, fmt.Errorf("load anime collection checkpoint: %w", err))
 		return
 	}
-	if settings.SourceChannelID == nil || session.SourceChannelID != *settings.SourceChannelID || len(session.Items) != len(collected) {
+	if settings.SourceChannelID == nil || session.SourceChannelID != *settings.SourceChannelID || session.DestinationChatID == 0 || len(session.Items) != len(collected) {
 		pauseAnimeGeneration(b, store, userID, dmChatID, index, errors.New("anime collection checkpoint does not match current storage or items"))
 		return
 	}
