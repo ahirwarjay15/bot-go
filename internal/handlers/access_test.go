@@ -155,3 +155,10 @@ func TestAnimeDestinationSeparatesCheckpoints(t *testing.T) {
 		t.Fatal("wrong channel picker request")
 	}
 }
+
+func TestAnimeChannelPickerManageChatFilter(t *testing.T) {
+	request := animeChannelPickerKeyboard().Keyboard[0][0].RequestChat
+	if !request.ChatIsChannel || request.UserAdministratorRights == nil || !request.UserAdministratorRights.CanManageChat || request.UserAdministratorRights.CanPostMessages {
+		t.Fatal("anime picker must use the same manage-chat filter as Force Sub")
+	}
+}

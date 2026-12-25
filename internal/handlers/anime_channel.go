@@ -56,7 +56,7 @@ func animeChannelPickerKeyboard() *gotgbot.ReplyKeyboardMarkup {
 			Text: "ᴄʜᴀɴɴᴇʟ",
 			RequestChat: &gotgbot.KeyboardButtonRequestChat{
 				RequestId: animeChannelRequestID, ChatIsChannel: true,
-				UserAdministratorRights: &gotgbot.ChatAdministratorRights{CanManageChat: true, CanPostMessages: true},
+				UserAdministratorRights: &gotgbot.ChatAdministratorRights{CanManageChat: true},
 				RequestTitle: true, RequestUsername: true,
 			},
 		}}},
