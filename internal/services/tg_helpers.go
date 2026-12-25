@@ -36,6 +36,10 @@ func NewNoPreviewBotClient() *NoPreviewBotClient {
 		ExpectContinueTimeout: time.Second,
 	}
 	return &NoPreviewBotClient{
+		flood: floodGate{
+			outgoing: deadlineGate{scope: "outgoing"},
+			pollingGate: deadlineGate{scope: "polling"},
+		},
 		BaseBotClient: &gotgbot.BaseBotClient{
 			Client: http.Client{Transport: transport},
 		},

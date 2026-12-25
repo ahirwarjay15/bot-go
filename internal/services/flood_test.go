@@ -1,9 +1,13 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
+	"sync"
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"testing"
@@ -86,5 +90,36 @@ func TestFinalExpiryFloodDoesNotSpendRetry(t *testing.T) {
 	}
 	if expiryFailure(task, errors.New("permanent"), now)["$set"].(bson.M)["status"] != "exhausted" {
 		t.Fatal("terminal retry repeated")
+	}
+}
+
+func TestFloodWaitDiagnosticsOncePerDeadline(t *testing.T) {
+	var output bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	defer slog.SetDefault(old)
+	synctest.Test(t, func(t *testing.T) {
+		gate := deadlineGate{scope: "diagnostic-test", until: time.Now().Add(18 * time.Minute)}
+		start := time.Now()
+		var wg sync.WaitGroup
+		for i := 0; i < 5; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := gate.wait(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if elapsed := time.Since(start); elapsed != 18*time.Minute {
+			t.Fatal("diagnostics changed wait duration", elapsed)
+		}
+	})
+	log := output.String()
+	if strings.Count(log, "Waiting for Telegram FloodWait deadline") != 1 ||
+		strings.Count(log, "Telegram FloodWait completed; requests may resume") != 1 ||
+		!strings.Contains(log, "scope=diagnostic-test") {
+		t.Fatal("expected one wait and one completion log", log)
 	}
 }

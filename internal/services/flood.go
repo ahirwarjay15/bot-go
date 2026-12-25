@@ -29,9 +29,11 @@ func DurableRetry(ctx context.Context) context.Context {
 
 type floodGate struct{ outgoing, pollingGate deadlineGate }
 type deadlineGate struct {
-	mu    sync.Mutex
-	until time.Time
-	save  func(context.Context, time.Time) error
+	mu          sync.Mutex
+	until       time.Time
+	save        func(context.Context, time.Time) error
+	scope       string
+	loggedUntil time.Time
 }
 
 func (g *deadlineGate) wait(ctx context.Context) error {
@@ -41,6 +43,14 @@ func (g *deadlineGate) wait(ctx context.Context) error {
 		}
 		g.mu.Lock()
 		wait := time.Until(g.until)
+		// Log state transitions only, never every request waiting on this gate.
+		if wait > 0 && g.until.After(g.loggedUntil) {
+			slog.Warn("Waiting for Telegram FloodWait deadline", "scope", g.scope, "retry_at", g.until.UTC(), "remaining", wait)
+			g.loggedUntil = g.until
+		} else if wait <= 0 && !g.loggedUntil.IsZero() {
+			slog.Info("Telegram FloodWait completed; requests may resume", "scope", g.scope)
+			g.loggedUntil = time.Time{}
+		}
 		g.mu.Unlock()
 		if wait <= 0 {
 			return nil
@@ -72,6 +82,7 @@ func (g *deadlineGate) do(ctx context.Context, send func() (json.RawMessage, err
 		later := until.After(g.until)
 		if later {
 			g.until = until
+			slog.Warn("Telegram returned FloodWait", "scope", g.scope, "retry_after_seconds", seconds, "retry_at", until)
 		}
 		g.mu.Unlock()
 		if later && g.save != nil {
@@ -100,6 +111,9 @@ func (c *NoPreviewBotClient) attachLease(ctx context.Context, db *mongo.Database
 	for field, g := range map[string]*deadlineGate{"outgoing": &c.flood.outgoing, "polling": &c.flood.pollingGate} {
 		if until, ok := asTimeUTC(record[field]); ok && until.After(g.until) {
 			g.until = until
+			if remaining := time.Until(until); remaining > 0 {
+				slog.Warn("Restored active Telegram FloodWait", "scope", field, "retry_at", until.UTC(), "remaining", remaining)
+			}
 		}
 		g.save = func(ctx context.Context, until time.Time) error {
 			// Round up to MongoDB millisecond precision.

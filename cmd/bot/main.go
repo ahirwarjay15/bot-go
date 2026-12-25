@@ -521,6 +521,7 @@ func main() {
 		return
 	}
 	databaseReady.Store(true)
+	slog.Info("MongoDB is ready; starting polling initialization", "bot_id", bot.Id)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -561,6 +562,7 @@ func main() {
 		updater := ext.NewUpdater(dispatcher, nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
 		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
+			slog.Info("Loading anime links channel configuration", "bot_id", bot.Id)
 			if _, err := bothandlers.LoadAnimeLinksChannel(ctx, db.DB, bot.Id); err != nil {
 				slog.Warn("Could not load anime links channel", "err", err)
 			}

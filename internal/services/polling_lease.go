@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -95,13 +97,21 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 // RunPollingWithLease acquires sole MongoDB polling ownership and runs gotgbot Updater safely.
 func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string, onStarted ...func()) error {
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
+	started := time.Now()
+	waitingLogged := false
+	slog.Info("Acquiring Telegram polling lease", "bot_id", bot.Id)
 	for {
 		ok, err := claimPollingLease(ctx, db, owner)
 		if err != nil {
-			return err
+			return fmt.Errorf("acquire polling lease: %w", err)
 		}
 		if ok {
+			slog.Info("Telegram polling lease acquired", "bot_id", bot.Id, "elapsed", time.Since(started))
 			break
+		}
+		if !waitingLogged {
+			slog.Warn("Waiting for Telegram polling lease; another lease is active", "bot_id", bot.Id, "retry_interval", 10*time.Second)
+			waitingLogged = true
 		}
 		select {
 		case <-ctx.Done():
@@ -125,31 +135,40 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 	defer cancelLease(context.Canceled)
 	go func() { cancelLease(renewPollingLease(leaseCtx, db, owner)) }()
 	if client, ok := bot.BotClient.(*NoPreviewBotClient); ok {
+		slog.Info("Restoring Telegram retry deadlines", "bot_id", bot.Id)
 		if err := client.attachLease(leaseCtx, db); err != nil {
-			return err
+			return fmt.Errorf("restore Telegram retry deadlines: %w", err)
 		}
+		slog.Info("Telegram retry deadlines loaded", "bot_id", bot.Id)
 	}
 	// Validate the token only after restoring the previous owner's wait.
 	if !validBotIdentity(&bot.User) {
+		slog.Info("Verifying Telegram bot identity", "bot_id", bot.Id)
 		me, err := bot.GetMeWithContext(leaseCtx, &gotgbot.GetMeOpts{RequestOpts: &gotgbot.RequestOpts{Timeout: 10 * time.Second}})
 		if err != nil {
-			return err
+			return fmt.Errorf("verify Telegram bot identity: %w", err)
 		}
 		if !validBotIdentity(me) || me.Id != bot.Id || !me.IsBot {
 			return errors.New("invalid Telegram bot identity")
 		}
 		bot.User = *me
+		slog.Info("Telegram bot identity verified", "bot_id", bot.Id)
 	}
+	slog.Info("Preparing Telegram polling; clearing webhook without dropping updates", "bot_id", bot.Id)
 	if _, err := bot.DeleteWebhookWithContext(leaseCtx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {
-		return err
+		return fmt.Errorf("prepare Telegram polling webhook: %w", err)
 	}
+	slog.Info("Telegram webhook preparation completed", "bot_id", bot.Id)
 
 	if leaseCtx.Err() != nil {
 		return context.Cause(leaseCtx)
 	}
+	slog.Info("Recovering pending delivery checkpoints", "bot_id", bot.Id)
 	if err := RecoverDeliveries(leaseCtx, db); err != nil {
-		return err
+		return fmt.Errorf("recover delivery checkpoints: %w", err)
 	}
+	slog.Info("Delivery checkpoint recovery completed", "bot_id", bot.Id)
+	slog.Info("Starting Telegram updater polling", "bot_id", bot.Id)
 	if err := updater.StartPolling(bot, &ext.PollingOpts{
 		DropPendingUpdates: false,
 		GetUpdatesOpts: &gotgbot.GetUpdatesOpts{
@@ -161,8 +180,9 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 			AllowedUpdates: allowedUpdates,
 		},
 	}); err != nil {
-		return err
+		return fmt.Errorf("start Telegram updater polling: %w", err)
 	}
+	slog.Info("Telegram updater started", "bot_id", bot.Id, "startup_elapsed", time.Since(started))
 	defer func() { _ = updater.Stop() }()
 	if len(onStarted) > 0 && onStarted[0] != nil {
 		onStarted[0]()
