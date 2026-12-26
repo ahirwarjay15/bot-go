@@ -525,11 +525,31 @@ func DeliverBatch(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, set
 			})
 		}
 	}
-	return DeliverItems(ctx, bot, db, userID, items, deeplink, requestKey)
+	return deliverItems(ctx, bot, db, userID, items, deeplink, requestKey, true)
 }
 
 // DeliverItems sends delivery items sequentially, schedules Auto Delete tasks, and sends the notice.
 func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, items []DeliveryItem, deeplink, requestKey string) (int, int, error) {
+	return deliverItems(ctx, bot, db, userID, items, deeplink, requestKey, false)
+}
+
+// Telegram uses the same non-copyable response for service messages and some
+// other unsupported message types. Do not suppress access, markup or transport errors.
+func skippableBatchCopyError(err error) bool {
+	var tgErr *gotgbot.TelegramError
+	if !errors.As(err, &tgErr) || tgErr.Code != 400 || tgErr.Method != "copyMessage" {
+		return false
+	}
+	description := strings.TrimSpace(strings.ToLower(tgErr.Description))
+	description = strings.TrimPrefix(description, "bad request: ")
+	switch description {
+	case "message to copy not found", "message can't be copied", "message cannot be copied", "service messages can't be copied", "service messages cannot be copied":
+		return true
+	}
+	return false
+}
+
+func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, items []DeliveryItem, deeplink, requestKey string, skipUnavailable bool) (int, int, error) {
 	if len(items) == 0 {
 		return 0, 0, nil
 	}
@@ -661,6 +681,9 @@ func DeliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			copyErr = errors.New("missing Telegram copy confirmation")
 		}
 		if copyErr != nil {
+			if skipUnavailable && skippableBatchCopyError(copyErr) {
+				continue
+			}
 			if !IsTelegramAPIError(copyErr) {
 				deliveryErr = copyErr
 			}

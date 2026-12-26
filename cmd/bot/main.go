@@ -559,7 +559,7 @@ func main() {
 	{
 		store := fsm.NewMemoryStorage()
 		dispatcher := buildDispatcher(settings, db, store)
-		updater := ext.NewUpdater(dispatcher, nil)
+		updater := ext.NewUpdater(newOrderedOwnerDispatcher(dispatcher, settings), nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
 		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
 			slog.Info("Loading anime links channel configuration", "bot_id", bot.Id)

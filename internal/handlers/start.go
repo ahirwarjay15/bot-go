@@ -1486,7 +1486,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			return nil
 		}
 		isBatch := database.IsBatchRecord(record)
-		if isBatch && sent == 0 {
+		if isBatch && sent == 0 && failed > 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, "<i><i>None of the batch files could be delivered.</i> The source messages may be unavailable.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		} else if isBatch && failed > 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("Delivered %d files. %d could not be delivered.", sent, failed), nil)
@@ -1999,7 +1999,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 	isBatch := database.IsBatchRecord(record)
-	if isBatch && sent == 0 {
+	if isBatch && sent == 0 && failed > 0 {
 		_, _ = b.SendMessage(userID, "<i>None of the batch files could be delivered.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	} else if !isBatch && sent == 0 {
 		_, _ = b.SendMessage(userID, "<i>This file is currently unavailable. The source message may have been deleted or become inaccessible.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
