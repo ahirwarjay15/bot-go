@@ -21,6 +21,54 @@ func TestNormalizeTelegramText(t *testing.T) {
 	}
 }
 
+func TestDefaultNoticeFollowsConfiguredTimer(t *testing.T) {
+	cases := []struct {
+		minutes int
+		label   string
+	}{
+		{2, "2 ᴍɪɴᴜᴛᴇs"},
+		{5, "5 ᴍɪɴᴜᴛᴇs"},
+		{10, "10 ᴍɪɴᴜᴛᴇs"},
+		{15, "15 ᴍɪɴᴜᴛᴇs"},
+		{30, "30 ᴍɪɴᴜᴛᴇs"},
+		{60, "1 ʜᴏᴜʀ"},
+		{180, "3 ʜᴏᴜʀs"},
+		{360, "6 ʜᴏᴜʀs"},
+		{720, "12 ʜᴏᴜʀs"},
+		{1440, "24 ʜᴏᴜʀs"},
+	}
+	for _, tc := range cases {
+		want := strings.ReplaceAll(legacyDefaultNotice, "5 ᴍɪɴᴜᴛᴇs", tc.label)
+		for _, cfg := range []bson.M{nil, {}, {"notice": legacyDefaultNotice}, {"notice": DefaultNotice}} {
+			got, entities, custom := FormatNotice(cfg, tc.minutes, DefaultNotice)
+			if got != want || len(entities) != 0 || custom {
+				t.Errorf("minutes=%d cfg=%v: got %q, want %q; entities=%v custom=%v", tc.minutes, cfg, got, want, entities, custom)
+			}
+		}
+	}
+}
+
+func TestCustomNoticeTimerBehaviorUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		minutes int
+		want    string
+	}{
+		{5, "5 ᴍɪɴᴜᴛᴇs"},
+		{15, "15 ᴍɪɴᴜᴛᴇs"},
+		{60, "1 hour"},
+		{180, "3 hours"},
+	} {
+		got, _, custom := FormatNotice(bson.M{"notice": "Custom: {auto_delete_time}", "notice_entities": bson.A{}}, tc.minutes, DefaultNotice)
+		if got != "Custom: "+tc.want || !custom {
+			t.Errorf("custom timer %d: got %q custom=%v", tc.minutes, got, custom)
+		}
+	}
+	got, _, custom := FormatNotice(bson.M{"notice": legacyDefaultNotice, "notice_entities": bson.A{}}, 15, DefaultNotice)
+	if got != legacyDefaultNotice || !custom {
+		t.Errorf("explicit custom notice was changed: %q custom=%v", got, custom)
+	}
+}
+
 func TestFormatNoticeUTF16Offsets(t *testing.T) {
 	cfg := bson.M{
 		"notice": "✨ File deletes in {auto_delete_time}!",

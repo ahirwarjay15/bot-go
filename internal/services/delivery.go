@@ -22,7 +22,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-const DefaultNotice = "<blockquote><b><i>Tʜɪs ғɪʟᴇ ᴡɪʟʟ ʙᴇ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ᴅᴇʟᴇᴛᴇᴅ ɪɴ 5 ᴍɪɴᴜᴛᴇs.\nMᴀᴋᴇ sᴜʀᴇ ᴛᴏ sᴀᴠᴇ ɪᴛ ʙᴇғᴏʀᴇ ɪᴛ ɢᴇᴛs ᴅᴇʟᴇᴛᴇᴅ..!</i></b></blockquote>"
+const legacyDefaultNotice = "<blockquote><b><i>Tʜɪs ғɪʟᴇ ᴡɪʟʟ ʙᴇ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ᴅᴇʟᴇᴛᴇᴅ ɪɴ 5 ᴍɪɴᴜᴛᴇs.\nMᴀᴋᴇ sᴜʀᴇ ᴛᴏ sᴀᴠᴇ ɪᴛ ʙᴇғᴏʀᴇ ɪᴛ ɢᴇᴛs ᴅᴇʟᴇᴛᴇᴅ..!</i></b></blockquote>"
+
+const DefaultNotice = "<blockquote><b><i>Tʜɪs ғɪʟᴇ ᴡɪʟʟ ʙᴇ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ ᴅᴇʟᴇᴛᴇᴅ ɪɴ {auto_delete_time}.\nMᴀᴋᴇ sᴜʀᴇ ᴛᴏ sᴀᴠᴇ ɪᴛ ʙᴇғᴏʀᴇ ɪᴛ ɢᴇᴛs ᴅᴇʟᴇᴛᴇᴅ..!</i></b></blockquote>"
 
 const defaultAfterDeleteText = "<blockquote><i>ʏᴏᴜʀ ғɪʟᴇ ʜᴀs ʙᴇᴇɴ sᴜᴄᴄᴇssғᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ! ✅\nᴛᴀᴘ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ʀᴇsᴛᴏʀᴇ ʏᴏᴜʀ ғɪʟᴇ.</i></blockquote>"
 
@@ -196,6 +198,19 @@ func FormatNotice(cfg bson.M, minutes int, defaultNotice string) (string, []gotg
 	}
 
 	const marker = "{auto_delete_time}"
+	// Keep existing saved defaults dynamic without touching custom notices.
+	if !custom && (value == DefaultNotice || value == legacyDefaultNotice) {
+		defaultLabel := fmt.Sprintf("%d ᴍɪɴᴜᴛᴇs", minutes)
+		if minutes >= 60 && minutes%60 == 0 {
+			hours := minutes / 60
+			if hours == 1 {
+				defaultLabel = "1 ʜᴏᴜʀ"
+			} else {
+				defaultLabel = fmt.Sprintf("%d ʜᴏᴜʀs", hours)
+			}
+		}
+		return strings.ReplaceAll(DefaultNotice, marker, defaultLabel), nil, false
+	}
 	var positions []int
 	cursor := 0
 	for {

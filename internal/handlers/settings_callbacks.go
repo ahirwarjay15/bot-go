@@ -891,7 +891,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
-		defText := strings.ReplaceAll(DefaultSettingsNotice, "{auto_delete_time}", TimeWords(getAutoDeleteMinutesInt(cfg)))
+		defText, _, _ := services.FormatNotice(nil, getAutoDeleteMinutesInt(cfg), DefaultSettingsNotice)
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
 			Text:      "✅ Default successfully set!\n\n" + truncateRunes(PlainPreview(defText), 145),
 			ShowAlert: true,
