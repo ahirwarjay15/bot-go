@@ -293,3 +293,5 @@ GitHub Actions workflows in `.github/workflows/` run build, vet, tests, and modu
 For deployment-specific settings, keep the environment values in your hosting provider or secret manager rather than committing credentials to this repository.
 
 The first `/anime` requests a links channel with posting permission. `/link_channel` updates it; existing pending collections retain their original destination. `/link_channel`, `/export` and `/export_files` are owner-only hidden commands. Previous command spellings are accepted as hidden aliases. `/set_after_delete_time` is an alias of `/set_auto_delete_time` because After Delete uses the Auto Delete timer.
+
+Legacy databases are never reset at runtime. Historical versions accepted `LEGACY_MONGODB_DB_NAME` and revoked invites and cleared whole collections. Any future migration or backup plan requires separate operator review.
