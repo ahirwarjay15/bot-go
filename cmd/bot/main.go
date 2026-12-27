@@ -30,6 +30,7 @@ import (
 )
 
 var (
+	handoffUntil      atomic.Int64
 	serviceReady      atomic.Bool
 	databaseReady     atomic.Bool
 	pollingReady      atomic.Bool
@@ -50,22 +51,31 @@ func parseLogLevel(raw string) slog.Level {
 	}
 }
 
+// Render retires the old poller only after the replacement passes health
+// checks. Allow time for draining, termination and expiry of a stale lease.
+func beginRenderHandoff() {
+	if os.Getenv("RENDER_SERVICE_ID") == "" || !databaseReady.Load() {
+		return
+	}
+	if handoffUntil.CompareAndSwap(0, time.Now().Add(4*time.Minute).UnixNano()) {
+		slog.Info("Render standby: waiting for previous poller to release lease")
+	}
+}
+
 func newHealthHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if !serviceReady.Load() || pollFailed.Load() || recoveringWorkers.Load() != 0 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"status":  "starting",
-				"service": "Telegram File Bot",
-			})
-			return
+		code, status := http.StatusServiceUnavailable, "starting"
+		if !pollFailed.Load() && recoveringWorkers.Load() == 0 {
+			switch {
+			case serviceReady.Load():
+				code, status = http.StatusOK, "ok"
+			case (r.URL.Path == "/" || r.URL.Path == "/health") && databaseReady.Load() && time.Now().UnixNano() < handoffUntil.Load():
+				code, status = http.StatusOK, "standby"
+			}
 		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "Telegram File Bot",
-		})
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "Telegram File Bot"})
 	}
 }
 
@@ -78,6 +88,7 @@ func startHealthServer() *http.Server {
 	healthHandler := newHealthHandler()
 	mux.HandleFunc("/", healthHandler)
 	mux.HandleFunc("/health", healthHandler)
+	mux.HandleFunc("/ready", healthHandler)
 
 	srv := &http.Server{
 		Addr:              "0.0.0.0:" + port,
@@ -571,7 +582,7 @@ func main() {
 		dispatcher := buildDispatcher(settings, db, store)
 		updater := ext.NewUpdater(newOrderedOwnerDispatcher(dispatcher, settings), nil)
 		allowedUpdates := []string{"message", "callback_query", "chat_join_request", "chat_member"}
-		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, func() {
+		if err := services.RunPollingWithLease(ctx, updater, bot, db.DB, allowedUpdates, services.PollingHooks{Waiting: beginRenderHandoff, Started: func() {
 			slog.Info("Loading anime links channel configuration", "bot_id", bot.Id)
 			if _, err := bothandlers.LoadAnimeLinksChannel(ctx, db.DB, bot.Id); err != nil {
 				slog.Warn("Could not load anime links channel", "err", err)
@@ -579,12 +590,14 @@ func main() {
 			startWorkers()
 			pollingReady.Store(true)
 			serviceReady.Store(databaseReady.Load() && pollingReady.Load())
+			handoffUntil.Store(0)
 			slog.Info("Bot polling is ready")
 			wg.Add(1)
 			go func() { defer wg.Done(); services.ConfigureBotCommands(ctx, bot, settings, db.DB) }()
-		}, func() { serviceReady.Store(false); pollingReady.Store(false); stop() }); err != nil && !errors.Is(err, context.Canceled) {
+		}, Stopped: func() { serviceReady.Store(false); pollingReady.Store(false); stop() }}); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}
+		handoffUntil.Store(0)
 		pollingReady.Store(false)
 		serviceReady.Store(false)
 		stop()

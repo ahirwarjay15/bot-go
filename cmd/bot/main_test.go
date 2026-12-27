@@ -153,3 +153,39 @@ func TestHealthReportsInterruptedPollingAndRecovery(t *testing.T) {
 	recoveringWorkers.Add(-1)
 	check(200)
 }
+
+func TestRenderLeaseHandoffHealth(t *testing.T) {
+	defer handoffUntil.Store(handoffUntil.Swap(0))
+	defer databaseReady.Store(databaseReady.Swap(false))
+	defer serviceReady.Store(serviceReady.Swap(false))
+	defer pollFailed.Store(pollFailed.Swap(false))
+	check := func(path string, code int, status string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		newHealthHandler()(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != code || !strings.Contains(w.Body.String(), `"status":"`+status+`"`) {
+			t.Fatalf("%s got %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	t.Setenv("RENDER_SERVICE_ID", "srv-test")
+	beginRenderHandoff()
+	databaseReady.Store(true)
+	check("/health", 503, "starting")
+	t.Setenv("RENDER_SERVICE_ID", "")
+	beginRenderHandoff()
+	check("/health", 503, "starting")
+	t.Setenv("RENDER_SERVICE_ID", "srv-test")
+	beginRenderHandoff()
+	check("/", 200, "standby")
+	check("/health", 200, "standby")
+	check("/ready", 503, "starting")
+	pollFailed.Store(true)
+	check("/health", 503, "starting")
+	pollFailed.Store(false)
+	handoffUntil.Store(time.Now().Add(-time.Second).UnixNano())
+	beginRenderHandoff()
+	check("/health", 503, "starting")
+	serviceReady.Store(true)
+	check("/ready", 200, "ok")
+	check("/health", 200, "ok")
+}

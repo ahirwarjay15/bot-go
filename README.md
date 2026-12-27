@@ -142,7 +142,7 @@ Create a **Web Service** connected to this repository and use the following sett
 
 Add the required environment variables from the [Configuration](#configuration) section in the Render service settings. Render supplies `PORT`; the application listens on that port (and defaults to 10000 when it is absent).
 
-The service starts its HTTP health server, connects to MongoDB, acquires the polling lease, restores rate limits, validates its Telegram identity, starts long polling, and then starts workers and command registration. The health endpoint reports `starting` until the bot has completed its startup initialization and reports `ok` once it is ready.
+The service starts its HTTP health server, connects to MongoDB, acquires the polling lease, restores rate limits, validates its Telegram identity, starts long polling, and then starts workers and command registration. Use `/health` for Render deploy checks and `/ready` to verify polling readiness.
 
 ## Deploy with systemd
 
@@ -241,7 +241,9 @@ Telegram polling uses a MongoDB lease so that only the process holding the activ
 
 The HTTP server listens on `0.0.0.0:$PORT` (default `10000`) and responds on both `/` and `/health`.
 
-- Before startup is complete: HTTP `503` with status `starting`.
+- During startup all three paths return HTTP `503` with status `starting` by default.
+- On Render, once MongoDB is ready and an existing lease blocks startup, `/` and `/health` return HTTP `200` with status `standby` for up to four minutes. This lets Render retire the previous instance. The replacement still needs the lease to start polling and workers. If the wait persists, check for another service using the same database.
+- `/ready` stays at HTTP `503` throughout handoff. Do not use it as the Render deploy check.
 - After initialization: HTTP `200` with status `ok`.
 
 Logs are written to standard output using Go's structured `slog` logger. Set `LOG_LEVEL=DEBUG`, `INFO`, `WARN`, or `ERROR` to change verbosity.

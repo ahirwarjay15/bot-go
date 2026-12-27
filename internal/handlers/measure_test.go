@@ -200,7 +200,7 @@ func TestPollMeter(t *testing.T) {
 	ready := make(chan struct{})
 	done := make(chan error, 3)
 	go func() {
-		done <- services.RunPollingWithLease(ctx, ext.NewUpdater(ext.NewDispatcher(nil), nil), b, db, []string{"message", "callback_query", "chat_join_request", "chat_member"}, func() { close(ready) })
+		done <- services.RunPollingWithLease(ctx, ext.NewUpdater(ext.NewDispatcher(nil), nil), b, db, []string{"message", "callback_query", "chat_join_request", "chat_member"}, services.PollingHooks{Started: func() { close(ready) }})
 	}()
 	select {
 	case <-ready:

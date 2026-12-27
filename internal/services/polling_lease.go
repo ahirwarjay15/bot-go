@@ -94,8 +94,14 @@ func renewPollingLease(ctx context.Context, db *mongo.Database, owner string) er
 	}
 }
 
+type PollingHooks struct {
+	Waiting func() // First confirmed contention only.
+	Started func()
+	Stopped func()
+}
+
 // RunPollingWithLease acquires sole MongoDB polling ownership and runs gotgbot Updater safely.
-func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string, onStarted ...func()) error {
+func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot.Bot, db *mongo.Database, allowedUpdates []string, hooks PollingHooks) error {
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
 	started := time.Now()
 	waitingLogged := false
@@ -112,6 +118,9 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		if !waitingLogged {
 			slog.Warn("Waiting for Telegram polling lease; another lease is active", "bot_id", bot.Id, "retry_interval", 10*time.Second)
 			waitingLogged = true
+			if hooks.Waiting != nil {
+				hooks.Waiting()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -187,13 +196,13 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 	}
 	slog.Info("Telegram updater started", "bot_id", bot.Id, "startup_elapsed", time.Since(started))
 	defer func() { _ = updater.Stop() }()
-	if len(onStarted) > 0 && onStarted[0] != nil {
-		onStarted[0]()
+	if hooks.Started != nil {
+		hooks.Started()
 	}
 
 	<-leaseCtx.Done()
-	if len(onStarted) > 1 && onStarted[1] != nil {
-		onStarted[1]()
+	if hooks.Stopped != nil {
+		hooks.Stopped()
 	}
 	return context.Cause(leaseCtx)
 }
