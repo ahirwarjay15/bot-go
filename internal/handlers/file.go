@@ -310,7 +310,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 	}
 
 	_, _ = q.Answer(b, nil)
-	_, _, _ = editMessageText(b, "<i>Generating Link Wait a sec...</i>", &gotgbot.EditMessageTextOpts{
+	_, _, _ = editMessageText(b, "<i>Generating your file link…</i>", &gotgbot.EditMessageTextOpts{
 		ChatId:    chatID,
 		MessageId: progressMsg.MessageId,
 		ParseMode: "HTML",
@@ -435,7 +435,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 	}
 	link := fmt.Sprintf("https://t.me/%s?start=%s", me.Username, token)
 
-	if _, _, err := editMessageText(b, link, &gotgbot.EditMessageTextOpts{
+	if _, _, err := editMessageText(b, linkResult("FILE LINK", link), &gotgbot.EditMessageTextOpts{ParseMode: "HTML",
 		ChatId:             chatID,
 		MessageId:          progressMsg.MessageId,
 		ReplyMarkup:        *copyLinkKeyboard(link),
@@ -447,7 +447,7 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 		if !services.IsTelegramBadRequest(err) {
 			return err
 		}
-		if _, sendErr := b.SendMessage(chatID, link, &gotgbot.SendMessageOpts{ReplyMarkup: copyLinkKeyboard(link)}); sendErr != nil {
+		if _, sendErr := b.SendMessage(chatID, linkResult("FILE LINK", link), &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: copyLinkKeyboard(link)}); sendErr != nil {
 			return sendErr
 		}
 	}

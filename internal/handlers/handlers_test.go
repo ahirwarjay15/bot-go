@@ -45,7 +45,7 @@ func TestSettingsHelpers(t *testing.T) {
 	if got := NormalizeForceJoinOtherURL("tg://join?invite=XYZ123"); got != "https://t.me/+XYZ123" {
 		t.Fatalf("unexpected tg join url: %q", got)
 	}
-	if got := FormatSettingsPage("START MESSAGE\n___\nHello"); !strings.HasPrefix(got, "<b><u>START MESSAGE</u></b>\n\n<i>Hello</i>") {
+	if got := FormatSettingsPage("START MESSAGE\n___\nHello"); !strings.HasPrefix(got, "<b><u>Sᴛᴀʀᴛ ᴍᴇꜱꜱᴀɢᴇ</u></b>\n\n<i>Hello</i>") {
 		t.Fatalf("unexpected formatted settings page: %q", got)
 	}
 	if got := UnicodeButtons("BACK"); got != "ʙᴀᴄᴋ" {

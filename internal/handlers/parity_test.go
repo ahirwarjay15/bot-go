@@ -96,11 +96,11 @@ func TestPythonParityCommonVariablesEscapeAndLink(t *testing.T) {
 
 func TestPythonParityShortenerTargetValidation(t *testing.T) {
 	cases := map[string]string{
-		"https://example.com/a": "https://example.com/a",
+		"https://example.com/a":         "https://example.com/a",
 		"Check https://example.com/a).": "https://example.com/a",
-		"example.com": "https://example.com",
-		"/batch": "",
-		"ftp://example.com": "",
+		"example.com":                   "https://example.com",
+		"/batch":                        "",
+		"ftp://example.com":             "",
 	}
 	for input, expected := range cases {
 		if got := ExtractShortenerTarget(input); got != expected {
@@ -127,11 +127,11 @@ func TestPythonParityCustomButtonSettingsLayout(t *testing.T) {
 
 func TestPythonParityAnimationNormalizationPreservesCanonicalFrames(t *testing.T) {
 	cfg := NormalizeAnimationConfig(bson.M{
-		"prefix": "Checking..",
-		"frames": bson.A{"🟢", "🟡", "🔴", "🔵"},
+		"prefix":         "Checking..",
+		"frames":         bson.A{"🟢", "🟡", "🔴", "🔵"},
 		"frames_enabled": true,
-		"speed": 0.3,
-		"mode": "message",
+		"speed":          0.3,
+		"mode":           "message",
 	})
 	frames, ok := cfg["frames"].([]string)
 	if !ok || strings.Join(frames, "|") != "🟢|🟡|🔴|🔵" {
@@ -209,7 +209,7 @@ func TestPythonParityForceJoinOtherLinksAndPrivateChatDetection(t *testing.T) {
 	cases := []struct {
 		chatType string
 		username string
-		want bool
+		want     bool
 	}{
 		{"channel", "", true},
 		{"private", "", false},
@@ -240,14 +240,20 @@ func TestPythonParityPendingRequestExpiryRequiresCompactTimestamp(t *testing.T) 
 }
 
 func TestPythonParityTimeLabelsAndForceJoinButtonLimits(t *testing.T) {
-	for _, tc := range []struct{ minutes int; want string }{
+	for _, tc := range []struct {
+		minutes int
+		want    string
+	}{
 		{2, "2m"}, {30, "30m"}, {60, "1h"}, {180, "3h"}, {1440, "24h"},
 	} {
 		if got := TimeLabel(tc.minutes); got != tc.want {
 			t.Errorf("TimeLabel(%d) = %q, want %q", tc.minutes, got, tc.want)
 		}
 	}
-	for _, tc := range []struct{ minutes int; want string }{
+	for _, tc := range []struct {
+		minutes int
+		want    string
+	}{
 		{30, "30 ᴍɪɴᴜᴛᴇs"}, {60, "1 hour"}, {180, "3 hours"},
 	} {
 		if got := TimeWords(tc.minutes); got != tc.want {
@@ -268,11 +274,11 @@ func TestPythonParityTimeLabelsAndForceJoinButtonLimits(t *testing.T) {
 
 func TestPythonParityShortenerTargetCommandAndPlainDomain(t *testing.T) {
 	cases := map[string]string{
-		"https://example.com/a": "https://example.com/a",
+		"https://example.com/a":         "https://example.com/a",
 		"Check https://example.com/a).": "https://example.com/a",
-		"example.com": "https://example.com",
-		"/batch": "",
-		"ftp://example.com": "",
+		"example.com":                   "https://example.com",
+		"/batch":                        "",
+		"ftp://example.com":             "",
 	}
 	for input, want := range cases {
 		if got := ExtractShortenerTarget(input); got != want {
@@ -284,7 +290,7 @@ func TestPythonParityShortenerTargetCommandAndPlainDomain(t *testing.T) {
 func TestPythonParitySettingsHomeDescriptionKeepsItalicMarkup(t *testing.T) {
 	input := "CUSTOMIZE\n<i>✰ Name: Bot</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>"
 	got := FormatSettingsPage(input)
-	if !strings.Contains(got, "<i>Configure Bot Settings Using the Buttons Below.</i>") {
+	if !strings.HasSuffix(got, "<i>✰ Name: Bot\n\nConfigure Bot Settings Using the Buttons Below.</i>") {
 		t.Fatalf("settings page normalization removed italic home description: %s", got)
 	}
 }
@@ -305,15 +311,11 @@ func TestPythonParityAnimeOriginalMessageOrdering(t *testing.T) {
 	}
 }
 
-func TestPythonParityAnimeFloodControlWait(t *testing.T) {
-	if got := animeFloodWaitDuration(2); got != 3*time.Second {
-		t.Fatalf("RetryAfter=2 should wait 3 seconds, got %s", got)
-	}
-	if got := animeFloodWaitDuration(0); got != 2*time.Second {
-		t.Fatalf("flood-control wait must have a 2-second minimum, got %s", got)
-	}
-	if got := animeFloodWaitDuration(9); got != 10*time.Second {
-		t.Fatalf("RetryAfter=9 should wait 10 seconds, got %s", got)
+func TestAnimeFloodControlWait(t *testing.T) {
+	for _, seconds := range []int64{0, 1, 2, 9, 36000} {
+		if got := animeFloodWaitDuration(seconds); got != time.Duration(seconds)*time.Second {
+			t.Fatalf("retry_after=%d got %s", seconds, got)
+		}
 	}
 }
 
@@ -345,12 +347,12 @@ func TestPythonParityForceJoinMediaLegacyPosterAndLimit(t *testing.T) {
 
 func TestPythonParityForceJoinOtherURLNormalization(t *testing.T) {
 	cases := map[string]string{
-		"@samplechannel": "https://t.me/samplechannel",
-		"t.me/samplechannel": "https://t.me/samplechannel",
-		"telegram.me/joinchat/abc123": "https://telegram.me/joinchat/abc123",
+		"@samplechannel":                    "https://t.me/samplechannel",
+		"t.me/samplechannel":                "https://t.me/samplechannel",
+		"telegram.me/joinchat/abc123":       "https://telegram.me/joinchat/abc123",
 		"tg://resolve?domain=samplechannel": "https://t.me/samplechannel",
-		"tg://join?invite=abc123": "https://t.me/+abc123",
-		"example.com/path": "https://example.com/path",
+		"tg://join?invite=abc123":           "https://t.me/+abc123",
+		"example.com/path":                  "https://example.com/path",
 	}
 	for raw, want := range cases {
 		if got := NormalizeForceJoinOtherURL(raw); got != want {
@@ -366,9 +368,9 @@ func TestPythonParityAnimeRouterPassesCommandsAndOtherChatsThrough(t *testing.T)
 		t.Fatal("active private anime collection should receive ordinary messages")
 	}
 	for _, tc := range []struct {
-		name string
-		msg *gotgbot.Message
-		state string
+		name          string
+		msg           *gotgbot.Message
+		state         string
 		sessionChatID int64
 	}{
 		{"unrelated_message", private, "", 42},
@@ -447,11 +449,11 @@ func TestPythonParityStartStatusAndAfterDeleteSettingsPages(t *testing.T) {
 
 func TestPythonParityAnimationModeCycleAndSpeedBounds(t *testing.T) {
 	cases := map[string]string{
-		"message": "poster",
-		"poster": "disabled",
+		"message":  "poster",
+		"poster":   "disabled",
 		"disabled": "message",
-		"unknown": "message",
-		"": "message",
+		"unknown":  "message",
+		"":         "message",
 	}
 	for current, want := range cases {
 		if got := NextAnimationMode(current); got != want {

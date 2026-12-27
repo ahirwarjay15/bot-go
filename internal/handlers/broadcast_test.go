@@ -28,7 +28,7 @@ func TestPythonParityBroadcastRecipientRetryEligibility(t *testing.T) {
 	}
 }
 
-func TestPythonParityBroadcastRetryWaitUsesUTCAndMinimumDelay(t *testing.T) {
+func TestBroadcastRetryWaitUsesExactDeadline(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	deadline := now.Add(3 * time.Second)
 	if got := broadcastRetryWaitDuration(deadline, now); got != 3*time.Second {
@@ -37,8 +37,8 @@ func TestPythonParityBroadcastRetryWaitUsesUTCAndMinimumDelay(t *testing.T) {
 	if got := broadcastRetryWaitDuration(bson.DateTime(deadline.UnixMilli()), now); got != 3*time.Second {
 		t.Fatalf("BSON retry deadline wait = %s, want 3s", got)
 	}
-	if got := broadcastRetryWaitDuration(now.Add(-time.Second), now); got != 100*time.Millisecond {
-		t.Fatalf("expired retry deadline should use 100ms floor, got %s", got)
+	if got := broadcastRetryWaitDuration(now.Add(-time.Second), now); got != 0 {
+		t.Fatalf("expired retry deadline should resume immediately, got %s", got)
 	}
 	if got := broadcastRetryWaitDuration(nil, now); got != 100*time.Millisecond {
 		t.Fatalf("unknown retry deadline should use 100ms floor, got %s", got)
@@ -75,7 +75,6 @@ func TestPythonParityBroadcastConfirmationHasOnlyConfirmAndCancel(t *testing.T) 
 		t.Fatalf("unexpected broadcast confirmation callbacks: %#v", row)
 	}
 }
-
 
 func TestPythonParityBroadcastFailedRetryIsIsolatedFromSuccessfulAndBlockedRecipients(t *testing.T) {
 	id := bson.NewObjectID()

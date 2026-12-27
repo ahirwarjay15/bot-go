@@ -11,19 +11,20 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/ahirwarjay15/bot-go/internal/database"
+	"github.com/ahirwarjay15/bot-go/internal/services"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 type animeGenerationSession struct {
-	SourceChannelID int64                `bson:"source_channel_id"`
-	DestinationChatID int64              `bson:"destination_chat_id"`
-	PanelID         int64                `bson:"panel_id"`
-	PromptID        int64                `bson:"prompt_id"`
-	Items           []animeCollectedItem `bson:"items"`
-	DeliveryScope   string               `bson:"delivery_scope"`
-	CreatedAt       time.Time            `bson:"created_at"`
+	SourceChannelID   int64                `bson:"source_channel_id"`
+	DestinationChatID int64                `bson:"destination_chat_id"`
+	PanelID           int64                `bson:"panel_id"`
+	PromptID          int64                `bson:"prompt_id"`
+	Items             []animeCollectedItem `bson:"items"`
+	DeliveryScope     string               `bson:"delivery_scope"`
+	CreatedAt         time.Time            `bson:"created_at"`
 }
 
 func animeSessionKey(botID, userID int64) string {
@@ -79,12 +80,12 @@ func animeItemIdentity(item animeCollectedItem) string {
 }
 
 type animeLinkRecord struct {
-	State           string `bson:"state"`
-	SourceMessageID int64  `bson:"source_message_id"`
-	RecordKey       string `bson:"record_key"`
-	Link            string `bson:"link"`
-	MessageID       int64  `bson:"message_id"`
-	Attempt         string `bson:"attempt"`
+	State           string    `bson:"state"`
+	SourceMessageID int64     `bson:"source_message_id"`
+	RecordKey       string    `bson:"record_key"`
+	Link            string    `bson:"link"`
+	MessageID       int64     `bson:"message_id"`
+	Attempt         string    `bson:"attempt"`
 	CreatedAt       time.Time `bson:"created_at"`
 	UpdatedAt       time.Time `bson:"updated_at"`
 }
@@ -93,7 +94,9 @@ type animeUncertainDelivery struct {
 	Key, Link, Attempt string
 }
 
-func (e *animeUncertainDelivery) Error() string { return "anime destination send has an uncertain outcome" }
+func (e *animeUncertainDelivery) Error() string {
+	return "anime destination send has an uncertain outcome"
+}
 
 var animeLinkLocks [256]sync.Mutex
 
@@ -145,8 +148,7 @@ func updateAnimeLink(ctx context.Context, collection *mongo.Collection, key, sta
 // A structured Telegram 4xx rejection means the mutation was not accepted.
 // Transport failures, timeouts and server errors do not establish that.
 func animeDefiniteRejection(err error) bool {
-	var telegramErr *gotgbot.TelegramError
-	return errors.As(err, &telegramErr) && telegramErr.Code >= 400 && telegramErr.Code < 500 && telegramErr.Code != 408
+	return services.DefiniteRejection(err)
 }
 
 func resolveAnimeLinkReview(ctx context.Context, db *mongo.Database, key, link, attempt string, wasSent bool) error {

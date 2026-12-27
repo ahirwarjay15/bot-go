@@ -324,6 +324,7 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		2,
 	)
 
+	var pages bothandlers.CommandPages
 	// Group 2: Unified message router preserving Python router order:
 	// start -> file -> anime -> batch -> admin -> settings -> broadcast -> shortener -> misc
 	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, func(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -341,9 +342,20 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			cmd = services.CanonicalCommand(strings.ToLower(strings.TrimPrefix(strings.SplitN(first, "@", 2)[0], "/")))
 		}
 
-		if msg.From != nil && services.IsOwner(msg.From.Id, settings) {
+		if msg.From == nil {
+			return nil
+		}
+		owner := services.IsOwner(msg.From.Id, settings)
+		if owner {
 			defer store.LockOwner(msg.From.Id)()
-			if running, _ := store.GetData(msg.Chat.Id, msg.From.Id)["generation_running"].(bool); running && cmd != "start" {
+		}
+		if cmd != "" {
+			var finish func()
+			b, finish = pages.Begin(b, msg, store, cmd)
+			defer finish()
+		}
+		if owner {
+			if running, _ := store.GetData(msg.Chat.Id, msg.From.Id)["generation_running"].(bool); running && cmd != "start" && cmd != "cancel" {
 				if cmd != "" {
 					_, _ = b.SendMessage(msg.Chat.Id, "Anime link generation is still running.", nil)
 				}
@@ -354,12 +366,12 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 			return bothandlers.HandleStartCommand(b, ctx, settings, db, store)
 		}
 
-		if msg.From == nil {
-			return nil
-		}
 		if cmd == "cancel" {
 			if !services.IsOwner(msg.From.Id, settings) {
 				return bothandlers.CancelFallback(b, ctx)
+			}
+			if bothandlers.CancelGeneration(b, msg, db, store) {
+				return nil
 			}
 			if bothandlers.HandleFileCancel(b, ctx, store) {
 				return nil
@@ -387,9 +399,7 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		}
 
 		if isCommand {
-			if msg.From != nil && store.GetState(msg.Chat.Id, msg.From.Id) == bothandlers.StateShortenerWaitingURL {
-				store.Clear(msg.Chat.Id, msg.From.Id)
-			}
+
 			if handled, err := bothandlers.HandleDirectSettingPrompt(b, ctx, settings, db, store, cmd); handled {
 				return err
 			}

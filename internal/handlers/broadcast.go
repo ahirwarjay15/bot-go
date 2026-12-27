@@ -44,11 +44,7 @@ func broadcastRetryWaitDuration(retryAt any, currentTime time.Time) time.Duratio
 	default:
 		return 100 * time.Millisecond
 	}
-	wait := deadline.Sub(currentTime)
-	if wait < 100*time.Millisecond {
-		return 100 * time.Millisecond
-	}
-	return wait
+	return max(0, deadline.Sub(currentTime))
 }
 
 func broadcastToken(n int) string {
@@ -70,7 +66,7 @@ func FormatBroadcastReport(counts map[string]int64) string {
 		total += v
 	}
 	return fmt.Sprintf(
-		"<b><u>BROADCAST REPORT</u></b>\n\n<i>Recipients processed: %d\n"+
+		"<b><u>Bʀᴏᴀᴅᴄᴀꜱᴛ ʀᴇᴘᴏʀᴛ</u></b>\n\n<i>Recipients processed: %d\n"+
 			"Sent successfully: %d\n"+
 			"Failed: %d\n"+
 			"Blocked/unreachable in this broadcast: %d\n"+
@@ -207,7 +203,7 @@ func HandleBroadcastCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	if pinAfterSend {
 		action = "broadcast and pin"
 	}
-	text := fmt.Sprintf("<b><u>BROADCAST CONFIRMATION</u></b>\n\n<i>Review the message before sending it to users.\nAction: %s\nRecipients: %d</i>", action, recipients)
+	text := fmt.Sprintf("<b><u>Bʀᴏᴀᴅᴄᴀꜱᴛ ᴄᴏɴꜰɪʀᴍᴀᴛɪᴏɴ</u></b>\n\n<i>Review the message before sending it to users.\nAction: %s\nRecipients: %d</i>", action, recipients)
 	_, err = b.SendMessage(msg.Chat.Id, text, &gotgbot.SendMessageOpts{
 		ParseMode:   "HTML",
 		ReplyMarkup: BroadcastConfirmationKeyboard(draftKey),
@@ -404,7 +400,7 @@ func deliverBroadcastRecipient(ctx context.Context, bot *gotgbot.Bot, db *mongo.
 }
 
 func deferredRecipient(seconds int64) bson.M {
-	return bson.M{"status": "pending", "retry_at": time.Now().UTC().Add(time.Duration(seconds)*time.Second + time.Millisecond)}
+	return bson.M{"status": "pending", "retry_at": services.RetryDeadline(time.Now().UTC(), seconds)}
 }
 
 func broadcastFailureStatus(err error) string {
@@ -412,7 +408,7 @@ func broadcastFailureStatus(err error) string {
 	if services.IsTelegramForbidden(err) {
 		return "blocked"
 	}
-	if errors.As(err, &tg) && tg.Code >= 400 && tg.Code < 500 && tg.Code != 429 {
+	if errors.As(err, &tg) && tg.Code >= 400 && tg.Code < 500 && tg.Code != 429 && tg.Code != 408 {
 		return "failed"
 	}
 	return "unknown"

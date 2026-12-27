@@ -20,6 +20,7 @@ import (
 
 const StateAnimeChannel = "AnimeChannel:waiting"
 const animeChannelRequestID = 5201
+
 var animeChannelCache sync.Map
 
 func animeChannelFilter(botID int64) bson.M {
@@ -51,17 +52,7 @@ func IsAnimeLinksChannel(botID, chatID int64) bool {
 }
 
 func animeChannelPickerKeyboard() *gotgbot.ReplyKeyboardMarkup {
-	return &gotgbot.ReplyKeyboardMarkup{
-		Keyboard: [][]gotgbot.KeyboardButton{{{
-			Text: "ᴄʜᴀɴɴᴇʟ",
-			RequestChat: &gotgbot.KeyboardButtonRequestChat{
-				RequestId: animeChannelRequestID, ChatIsChannel: true,
-				UserAdministratorRights: &gotgbot.ChatAdministratorRights{CanManageChat: true},
-				RequestTitle: true, RequestUsername: true,
-			},
-		}}},
-		ResizeKeyboard: true, OneTimeKeyboard: true,
-	}
+	return chatPicker(animeChannelRequestID, 5202)
 }
 
 func beginAnimeChannelSetup(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.MemoryStorage, resume bool) error {
@@ -75,12 +66,18 @@ func beginAnimeChannelSetup(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.Mem
 		_, err := b.SendMessage(id, "<i>Finish or cancel the active operation before setting the links channel.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
-	prompt, err := b.SendMessage(id, "<i>Select the links channel using the button below, or forward a message from that channel with its Forward tag. The bot must be an administrator with permission to post messages. If recovering an older unfinished collection, select its original destination. Send /cancel to stop.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: animeChannelPickerKeyboard()})
+	prompt, err := b.SendMessage(id, "<i>"+pickerHelp+" The bot must be an administrator and able to post links. To recover a collection, select its original destination. Send /cancel to stop.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	if err != nil || prompt == nil {
 		return err
 	}
-	// Replace only an old setup prompt; leave the previous workflow intact
-	// until the picker was successfully sent.
+	opening, err := b.SendMessage(id, pickerOpening, &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: animeChannelPickerKeyboard()})
+	if err != nil || opening == nil {
+		safeDeleteMessage(b, id, prompt.MessageId)
+		return err
+	}
+	RemoveTemporaryPrompts(b, data)
+	store.UpdateData(id, id, map[string]any{"temporary_prompt_ids": []trackedPromptRef{}})
+	TrackTemporaryPrompt(store, id, id, opening)
 	if old, ok := database.ToInt64(data["anime_channel_prompt_id"]); ok && old > 0 {
 		safeDeleteMessage(b, id, old)
 	}
@@ -110,11 +107,15 @@ func HandleAnimeChannelCancel(b *gotgbot.Bot, ctx *ext.Context, store *fsm.Memor
 	}
 	id := msg.From.Id
 	data := store.GetData(id, id)
+	if _, err := b.SendMessage(id, "<i>Links channel setup cancelled.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"}); err != nil {
+		return true
+	}
+	dismissReplyKeyboard(b, id)
+	RemoveTemporaryPrompts(b, data)
 	if p, ok := database.ToInt64(data["anime_channel_prompt_id"]); ok {
 		safeDeleteMessage(b, id, p)
 	}
 	store.Clear(id, id)
-	_, _ = b.SendMessage(id, "<i>Links channel setup cancelled.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true}})
 	safeDeleteMessage(b, id, msg.MessageId)
 	return true
 }
@@ -126,31 +127,18 @@ func HandleAnimeChannelInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	}
 	id := msg.From.Id
 	data := store.GetData(id, id)
-	answer := func(text string) { _, _ = b.SendMessage(id, FormatInputPrompt(text), &gotgbot.SendMessageOpts{ParseMode: "HTML"}) }
-	var channelID int64
-	if msg.ChatShared != nil {
-		if msg.ChatShared.RequestId != animeChannelRequestID {
-			answer("That chat selection has expired. Use the channel button or forward a channel message.")
-			return true
-		}
-		channelID = msg.ChatShared.ChatId
-	} else {
-		channelID, _, _ = extractForwardChannelOrigin(msg)
-	}
-	if channelID >= 0 {
-		answer("Please select a channel or forward a message from the channel.")
+	answer := func(text string) { TrackedAnswer(b, store, id, id, text, "", nil) }
+	chat, err := selectedChat(b, msg, animeChannelRequestID, 5202)
+	if err != nil {
+		answer(err.Error())
 		return true
 	}
+	channelID := chat.Id
 	if settings.SourceChannelID != nil && channelID == *settings.SourceChannelID {
 		answer("Choose a links channel different from the file storage channel.")
 		return true
 	}
 	bg := context.Background()
-	chat, err := b.GetChatWithContext(bg, channelID, nil)
-	if err != nil || chat == nil || chat.Type != "channel" {
-		answer("The bot cannot access this channel. Add it as an administrator and try again.")
-		return true
-	}
 	me, err := services.GetBotIdentity(b)
 	if err != nil || me == nil {
 		answer("Could not verify bot identity. Please try again.")
@@ -162,10 +150,13 @@ func HandleAnimeChannelInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		return true
 	}
 	rights := member.MergeChatMember()
-	if rights.Status != "creator" && (rights.Status != "administrator" || !rights.CanPostMessages) {
-		answer("The bot must be a channel administrator with Post Messages permission.")
+	if rights.Status != "creator" && (rights.Status != "administrator" || (chat.Type == "channel" && !rights.CanPostMessages)) {
+		answer("Make the bot an administrator with permission to post links.")
 		return true
 	}
+	dismissReplyKeyboard(b, id)
+	RemoveTemporaryPrompts(b, data)
+	store.UpdateData(id, id, map[string]any{"temporary_prompt_ids": []trackedPromptRef{}})
 	// For old unfinished sessions, bind the explicitly selected original destination.
 	// Existing new-format sessions retain their own destination even after updates.
 	var pending animeGenerationSession
@@ -188,7 +179,7 @@ func HandleAnimeChannelInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 		return true
 	}
 	animeChannelCache.Store(b.Id, chat.Id)
-	success, err := b.SendMessage(id, fmt.Sprintf("<i>✨ Links channel saved: %s.</i>", html.EscapeString(chat.Title)), &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true}})
+	success, err := b.SendMessage(id, fmt.Sprintf("<i>✨ Links channel saved: %s.</i>", html.EscapeString(chat.Title)), &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	if err != nil || success == nil {
 		return true
 	}

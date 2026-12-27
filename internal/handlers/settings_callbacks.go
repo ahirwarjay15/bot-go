@@ -98,7 +98,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 
 	store.SetState(chatID, userID, "")
 	RemoveTemporaryPrompts(b, pending)
-	RemoveInputPrompt(b, pending)
+
 	store.UpdateData(chatID, userID, map[string]any{
 		"temporary_prompt_ids":    []trackedPromptRef{},
 		"input_prompt_chat_id":    nil,
@@ -132,7 +132,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Selection expired. Please add the chat again.", ShowAlert: true})
 			return nil
 		}
-		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		channels, loadErr := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		if loadErr != nil {
+			return loadErr
+		}
 		found := false
 		for _, ch := range channels {
 			if ch == channelID {
@@ -179,26 +182,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 		EnsureForceJoinLink(bg, b, db.DB, channelID, chCfg)
 		RemoveTemporaryPrompts(b, p)
-		if selMid, ok := database.ToInt64(p["pending_forcejoin_selected_message_id"]); ok && selMid > 0 {
-			safeDeleteMessage(b, userID, selMid)
-		}
-		dismissReplyKeyboard(b, userID)
-		if qMsg != nil {
-			safeDeleteMessage(b, qMsg.Chat.Id, qMsg.MessageId)
-		}
 		store.Clear(chatID, userID)
 		if panChat, ok1 := database.ToInt64(p["pending_forcejoin_panel_chat_id"]); ok1 && panChat != 0 {
 			if panMid, ok2 := database.ToInt64(p["pending_forcejoin_panel_message_id"]); ok2 && panMid > 0 {
 				panelText, panelMarkup := BuildForceJoinPage(bg, db.DB, settings)
-				if RefreshSettingsPanel(b, panChat, panMid, panelText, panelMarkup) == 0 {
-					_, _ = b.SendMessage(userID, FormatSettingsPage(panelText), &gotgbot.SendMessageOpts{
-						ParseMode:   "HTML",
-						ReplyMarkup: panelMarkup,
-					})
-				}
+				RefreshSettingsPanel(b, panChat, panMid, panelText, panelMarkup)
 			}
 		}
-		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Access mode saved."})
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "✨ Access mode saved."})
 		return nil
 	}
 
@@ -209,35 +200,14 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 	case action == "forcejoin":
 		RenderForceJoin(bg, b, q, db.DB, settings)
 
-	case action == "forcejoin_add":
-		panelMsg := EditSettingsPage(b, q,
-			"ADD FORCE SUB\n\n<i>Choose Group or Channel from the keyboard below.\nOr forward any message from the target Group/Channel here with its Forward tag.\n\nPublic chats use Normal Mode automatically; private chats use Join Request Mode automatically.</i>",
-			SettingsKB([][]kbButton{{{"❮❮ BACK", "settings:forcejoin"}}}),
-		)
-		if panelMsg != nil {
-			store.UpdateData(chatID, userID, map[string]any{
-				"forcejoin_panel_chat_id":    panelMsg.Chat.Id,
-				"forcejoin_panel_message_id": panelMsg.MessageId,
-			})
-		}
-		if qMsg != nil {
-			carrier := TrackedAnswer(b, store, qMsg.Chat.Id, userID, "<i>Select A Option Below 👇</i>", "HTML", forceJoinChatPickerKeyboard())
-			if carrier != nil {
-				store.UpdateData(chatID, userID, map[string]any{
-					"forcejoin_carrier_chat_id":    carrier.Chat.Id,
-					"forcejoin_carrier_message_id": carrier.MessageId,
-				})
-			}
+	case action == "forcejoin_add" || action == "forcejoin_join_request":
+		panel := EditSettingsPage(b, q, "ADD FORCE SUB\n\n"+pickerHelp+" Public chats use normal mode. For private chats, choose normal or join request mode.", SettingsKB([][]kbButton{{{"BACK", "settings:forcejoin"}}}))
+		if panel == nil {
+			return nil
 		}
 		store.SetState(chatID, userID, StateSettingWaiting)
-		store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_chat"})
-
-	case action == "forcejoin_join_request":
-		store.SetState(chatID, userID, StateSettingWaiting)
-		store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_chat"})
-		if qMsg != nil {
-			TrackedAnswer(b, store, qMsg.Chat.Id, userID, "Choose Group or Channel below.", "", forceJoinChatPickerKeyboard())
-		}
+		store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_chat", "input_back_action": "forcejoin", "forcejoin_panel_chat_id": panel.Chat.Id, "forcejoin_panel_message_id": panel.MessageId})
+		TrackedAnswer(b, store, chatID, userID, pickerOpening, "HTML", forceJoinChatPickerKeyboard())
 
 	case strings.HasPrefix(action, "forcejoin_channel:"):
 		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
@@ -361,12 +331,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			patch["forcejoin_panel_message_id"] = qMsg.MessageId
 		}
 		store.UpdateData(chatID, userID, patch)
-		if qMsg != nil {
-			kb := &gotgbot.InlineKeyboardMarkup{
-				InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "DEFAULT", CallbackData: "settings:forcejoin_other_default"}}},
-			}
-			TrackedAnswer(b, store, qMsg.Chat.Id, userID, "Send a custom button text, or choose DEFAULT to use Other.", "", kb)
-		}
+		EditSettingsPage(b, q, otherLinkLabelText, otherLinkLabelKeyboard())
 
 	case action == "forcejoin_other_default":
 		p := store.GetData(chatID, userID)
@@ -563,7 +528,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			rows = append(rows, []kbButton{{ch, fmt.Sprintf("settings:forcejoin_del:%d", i)}})
 		}
 		rows = append(rows, []kbButton{{"❮❮ BACK", "settings:forcejoin"}})
-		EditSettingsPage(b, q, "REMOVE FORCE SUB CHANNEL\nSelect a channel to remove.", SettingsKB(rows))
+		EditSettingsPage(b, q, "REMOVE FORCE SUB CHANNEL\nSelect the channel or group to remove from required chats.", SettingsKB(rows))
 
 	case strings.HasPrefix(action, "forcejoin_del:"):
 		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
@@ -626,8 +591,12 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		var cfg bson.M
 		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "start_message"}).Decode(&cfg)
 		enabled := true
-		if v, ok := cfg["enabled"].(bool); ok { enabled = v }
-		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": !enabled}, bson.M{"text": DefaultSettingsStartText}); err != nil { return err }
+		if v, ok := cfg["enabled"].(bool); ok {
+			enabled = v
+		}
+		if err := PatchSetting(bg, db.DB, "start_message", bson.M{"enabled": !enabled}, bson.M{"text": DefaultSettingsStartText}); err != nil {
+			return err
+		}
 		RenderStart(bg, b, q, db.DB)
 
 	case action == "start_text":
@@ -1261,7 +1230,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			rows = append(rows, []kbButton{{fname, fmt.Sprintf("settings:mod_del:%d", uid)}})
 		}
 		rows = append(rows, []kbButton{{"❮❮ BACK", "settings:mods"}})
-		EditSettingsPage(b, q, "REMOVE MODERATOR\nSelect the moderator you want to remove.", SettingsKB(rows))
+		EditSettingsPage(b, q, "REMOVE MODERATOR\nSelect the moderator to remove from the bot’s moderator list.", SettingsKB(rows))
 
 	case strings.HasPrefix(action, "mod_del:"):
 		if !services.IsOwner(userID, settings) {
@@ -1286,4 +1255,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 
 	_, _ = q.Answer(b, nil)
 	return nil
+}
+
+const otherLinkLabelText = "LINK LABEL\n\nSend the button label or choose Default to use automatic numbering."
+
+func otherLinkLabelKeyboard() *gotgbot.InlineKeyboardMarkup {
+	return SettingsKB([][]kbButton{{{"DEFAULT", "settings:forcejoin_other_default"}}, {{"BACK", "settings:forcejoin_other_links"}}})
 }

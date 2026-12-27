@@ -17,7 +17,6 @@ import (
 	"github.com/ahirwarjay15/bot-go/internal/fsm"
 	"github.com/ahirwarjay15/bot-go/internal/services"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -35,9 +34,12 @@ func HandleSettingsCancel(b *gotgbot.Bot, ctx *ext.Context, store *fsm.MemorySto
 		backAction = "home"
 	}
 	RemoveTemporaryPrompts(b, pending)
-	RemoveInputPrompt(b, pending)
-	ClearStatePreservingPrompts(store, msg.Chat.Id, msg.From.Id)
-	TrackedAnswer(b, store, msg.Chat.Id, msg.From.Id, "Input cancelled. Use Back to return to settings.", "",
+
+	if pending["field"] == "forcejoin_wait_chat" {
+		dismissReplyKeyboard(b, msg.Chat.Id)
+	}
+	store.Clear(msg.Chat.Id, msg.From.Id)
+	TrackedAnswer(b, store, msg.Chat.Id, msg.From.Id, FormatSettingsPage("INPUT CANCELLED\n\nYour changes were discarded. Use Back to return to settings."), "HTML",
 		SettingsKB([][]kbButton{{{"❮❮ BACK", "settings:" + backAction}}}),
 	)
 	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
@@ -63,42 +65,22 @@ func HandleButtonSettingsReplyKeyboard(b *gotgbot.Bot, ctx *ext.Context, setting
 		return false
 	}
 
-	if value == "❮❮ BACK" {
+	if value == "❮❮ BACK" || value == UnicodeButtons("❮❮ BACK") {
 		RemoveTemporaryPrompts(b, data)
-		ClearStatePreservingPrompts(store, msg.Chat.Id, msg.From.Id)
-		var parentText string
-		var parentKB *gotgbot.InlineKeyboardMarkup
-		if kind == "start" {
-			parentText = FormatSettingsPage("START\nCustomize bot's start message using the following options.")
-			parentKB = SettingsKB([][]kbButton{
-				{{"BUTTON", "settings:start_button"}, {"CAPTION", "settings:start_text"}},
-				{{"MEDIA", "settings:start_poster"}, {"ABOUT", "settings:start_about"}},
-				{{"❮❮ BACK", "settings:home"}},
-			})
-		} else {
-			parentText = FormatSettingsPage("INVALID\nSet a response for users who send normal messages to the bot.")
-			parentKB = SettingsKB([][]kbButton{
-				{{"DISABLE/ENABLE", "settings:invalid_toggle"}},
-				{{"TEXT", "settings:invalid_text"}, {"BUTTON", "settings:invalid_button"}},
-				{{"MEDIA", "settings:invalid_poster"}, {"ABOUT", "settings:invalid_about_toggle"}},
-				{{"❮❮ BACK", "settings:home"}},
-			})
-		}
-		parent, err := b.SendMessage(msg.Chat.Id, parentText, &gotgbot.SendMessageOpts{
-			ParseMode:          "HTML",
-			ReplyMarkup:        gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true},
-			LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-		})
-		if err == nil && parent != nil && parentKB != nil {
-			_, _, _ = b.EditMessageReplyMarkup(&gotgbot.EditMessageReplyMarkupOpts{
-				ChatId:      parent.Chat.Id,
-				MessageId:   parent.MessageId,
-				ReplyMarkup: *parentKB,
-			})
+		store.Clear(msg.Chat.Id, msg.From.Id)
+		dismissReplyKeyboard(b, msg.Chat.Id)
+		mid, _ := database.ToInt64(data["button_panel_message_id"])
+		if mid > 0 {
+			q := &gotgbot.CallbackQuery{From: *msg.From, Message: gotgbot.Message{Chat: msg.Chat, MessageId: mid}}
+			if kind == "start" {
+				RenderStart(bg, b, q, db.DB)
+			} else {
+				RenderInvalid(bg, b, q, db.DB)
+			}
 		}
 		return true
 	}
-
+	value = strings.NewReplacer("ᴏɴ", "ON", "ᴏꜰꜰ", "OFF").Replace(value)
 	isStart := kind == "start"
 	cfgKey := "invalid_post"
 	labelKind := "Invalid"
@@ -215,7 +197,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		pChat, _ := database.ToInt64(pending["forcejoin_panel_chat_id"])
 		pMid, _ := database.ToInt64(pending["forcejoin_panel_message_id"])
 		RemoveTemporaryPrompts(b, pending)
-		RemoveInputPrompt(b, pending)
+
 		ClearStatePreservingPrompts(store, chatID, userID)
 		safeDeleteMessage(b, chatID, msg.MessageId)
 		dismissReplyKeyboard(b, chatID)
@@ -237,89 +219,36 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 				"forcejoin_panel_chat_id":    pending["forcejoin_panel_chat_id"],
 				"forcejoin_panel_message_id": pending["forcejoin_panel_message_id"],
 			})
-			kb := &gotgbot.InlineKeyboardMarkup{
-				InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "DEFAULT", CallbackData: "settings:forcejoin_other_default"}}},
-			}
-			TrackedAnswer(b, store, chatID, userID, "Send the button text, or choose DEFAULT for automatic Join numbering.", "", kb)
+			RemoveTemporaryPrompts(b, pending)
+			store.UpdateData(chatID, userID, map[string]any{"temporary_prompt_ids": []trackedPromptRef{}})
+			mid, _ := database.ToInt64(pending["forcejoin_panel_message_id"])
+			RefreshSettingsPanel(b, chatID, mid, otherLinkLabelText, otherLinkLabelKeyboard())
 			return true
 		}
 
-		shared := msg.ChatShared
-		var forwardedChatID int64
-		if msg.ForwardOrigin != nil {
-			merged := msg.ForwardOrigin.MergeMessageOrigin()
-			switch merged.Type {
-			case "channel":
-				if merged.Chat != nil {
-					forwardedChatID = merged.Chat.Id
-				}
-			case "chat":
-				if merged.SenderChat != nil {
-					forwardedChatID = merged.SenderChat.Id
-				}
-			}
-		}
-		if shared == nil && forwardedChatID == 0 {
-			TrackedAnswer(b, store, chatID, userID, "Please use the Group/Channel buttons or forward a message from that Group/Channel with its Forward tag. Send /cancel to stop.", "", nil)
+		chat, err := selectedChat(b, msg, 5102, 5101)
+		if err != nil {
+			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
 			return true
 		}
-		dismissReplyKeyboard(b, chatID)
-		safeDeleteMessage(b, chatID, msg.MessageId)
-
-		expectedType := ""
-		var targetChatID int64
-		if shared != nil {
-			if shared.RequestId != 5101 && shared.RequestId != 5102 {
-				TrackedAnswer(b, store, chatID, userID, "That chat selection expired. Open /settings → Force Sub → Add again.", "", nil)
-				ClearStatePreservingPrompts(store, chatID, userID)
-				return true
-			}
-			if shared.RequestId == 5102 {
-				expectedType = "channel"
-			} else {
-				expectedType = "group"
-			}
-			targetChatID = shared.ChatId
-		} else {
-			targetChatID = forwardedChatID
-		}
-
-		me, _ := services.GetBotIdentity(b)
-		chat, chatErr := b.GetChatWithContext(bg, targetChatID, nil)
-		if chatErr != nil || chat == nil {
-			cancelForceJoinSetup(bg, b, store, db.DB, settings, chatID, userID, "The bot cannot access this chat. Setup cancelled.")
-			return true
-		}
-		typeAllowed := false
-		switch expectedType {
-		case "channel":
-			typeAllowed = chat.Type == "channel"
-		case "group":
-			typeAllowed = chat.Type == "group" || chat.Type == "supergroup"
-		default:
-			typeAllowed = chat.Type == "channel" || chat.Type == "group" || chat.Type == "supergroup"
-		}
-		if !typeAllowed {
-			TrackedAnswer(b, store, chatID, userID, "Please forward a message from a Group or Channel, not a private user chat.", "", nil)
-			return true
-		}
-
-		cm, cmErr := b.GetChatMemberWithContext(bg, chat.Id, me.Id, nil)
-		if cmErr != nil {
-			cancelForceJoinSetup(bg, b, store, db.DB, settings, chatID, userID, "The bot cannot access this chat. Setup cancelled.")
+		cm, cmErr := b.GetChatMemberWithContext(bg, chat.Id, b.Id, nil)
+		if cmErr != nil || cm == nil {
+			TrackedAnswer(b, store, chatID, userID, "I could not verify my administrator permissions. Try again.", "", nil)
 			return true
 		}
 		mergedCM := cm.MergeChatMember()
 		if mergedCM.Status != "administrator" && mergedCM.Status != "creator" {
-			cancelForceJoinSetup(bg, b, store, db.DB, settings, chatID, userID, "The bot is not an administrator in this chat. Setup cancelled.")
+			TrackedAnswer(b, store, chatID, userID, "Make the bot an administrator and select the chat again.", "", nil)
 			return true
 		}
 		if chat.Username == "" && mergedCM.Status != "creator" && !mergedCM.CanInviteUsers {
 			TrackedAnswer(b, store, chatID, userID, "The bot is admin but lacks permission to create an approval-required invite link. Enable invite-link permission and try again.", "", nil)
-			ClearStatePreservingPrompts(store, chatID, userID)
 			return true
 		}
-
+		dismissReplyKeyboard(b, chatID)
+		RemoveTemporaryPrompts(b, data)
+		store.UpdateData(chatID, userID, map[string]any{"temporary_prompt_ids": []trackedPromptRef{}})
+		safeDeleteMessage(b, chatID, msg.MessageId)
 		title := chat.Title
 		if title == "" {
 			title = strconv.FormatInt(chat.Id, 10)
@@ -331,58 +260,46 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			"pending_chat_username": chat.Username,
 		})
 		curData := store.GetData(chatID, userID)
-		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		channels, loadErr := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		if loadErr != nil {
+			TrackedAnswer(b, store, chatID, userID, "I could not load required chats. Please try again.", "", nil)
+			return true
+		}
 		channelID := strconv.FormatInt(chat.Id, 10)
 		for _, ch := range channels {
 			if ch == channelID || (chat.Username != "" && ch == "@"+chat.Username) {
 				RemoveTemporaryPrompts(b, curData)
 				ClearStatePreservingPrompts(store, chatID, userID)
-				TrackedAnswer(b, store, chatID, userID, "That Force Sub chat is already configured.", "", gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true})
+				TrackedAnswer(b, store, chatID, userID, "That Force Sub chat is already configured.", "", nil)
 				return true
 			}
 		}
 		if len(channels) >= 10 {
 			RemoveTemporaryPrompts(b, curData)
 			ClearStatePreservingPrompts(store, chatID, userID)
-			TrackedAnswer(b, store, chatID, userID, "Maximum 10 Force Sub channels/groups are allowed.", "", gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true})
+			TrackedAnswer(b, store, chatID, userID, "Maximum 10 Force Sub channels/groups are allowed.", "", nil)
 			return true
 		}
 
 		if chat.Username == "" {
 			store.UpdateData(chatID, userID, map[string]any{
-				"pending_forcejoin_chat_id":             chat.Id,
-				"pending_forcejoin_channel_id":          channelID,
-				"pending_forcejoin_chat_title":          title,
-				"pending_forcejoin_chat_type":           chat.Type,
-				"pending_forcejoin_selected_message_id": msg.MessageId,
-				"pending_forcejoin_panel_chat_id":       curData["forcejoin_panel_chat_id"],
-				"pending_forcejoin_panel_message_id":    curData["forcejoin_panel_message_id"],
+				"pending_forcejoin_chat_id":    chat.Id,
+				"pending_forcejoin_channel_id": channelID,
+				"pending_forcejoin_chat_title": title,
+				"pending_forcejoin_chat_type":  chat.Type,
+
+				"pending_forcejoin_panel_chat_id":    curData["forcejoin_panel_chat_id"],
+				"pending_forcejoin_panel_message_id": curData["forcejoin_panel_message_id"],
 			})
-			modeText := fmt.Sprintf("Choose a mode for <b>%s</b>:", html.EscapeString(title))
-			modeMarkup := &gotgbot.InlineKeyboardMarkup{
-				InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-					{{Text: "ɴᴏʀᴍᴀʟ ᴍᴏᴅᴇ", CallbackData: "settings:forcejoin_mode:normal"}},
-					{{Text: "ʀᴇQᴜᴇꜱᴛ ᴍᴏᴅᴇ", CallbackData: "settings:forcejoin_mode:join_request"}},
-				},
-			}
-			editedCarrier := false
-			if cc, ok1 := database.ToInt64(curData["forcejoin_carrier_chat_id"]); ok1 && cc != 0 {
-				if cmid, ok2 := database.ToInt64(curData["forcejoin_carrier_message_id"]); ok2 && cmid > 0 {
-					if _, _, eErr := editMessageText(b, modeText, &gotgbot.EditMessageTextOpts{
-						ChatId:      cc,
-						MessageId:   cmid,
-						ParseMode:   "HTML",
-						ReplyMarkup: *modeMarkup,
-					}); eErr == nil {
-						editedCarrier = true
-					}
-				}
-			}
-			if !editedCarrier {
-				TrackedAnswer(b, store, chatID, userID, modeText, "HTML", modeMarkup)
+			modeText := fmt.Sprintf("ACCESS MODE\n\nChoose how users join <b>%s</b>. Normal mode allows direct access. Join request mode requires approval.", html.EscapeString(title))
+			modeMarkup := SettingsKB([][]kbButton{{{"NORMAL MODE", "settings:forcejoin_mode:normal"}}, {{"REQUEST MODE", "settings:forcejoin_mode:join_request"}}, {{"BACK", "settings:forcejoin_add"}}})
+			mid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
+			if RefreshSettingsPanel(b, chatID, mid, modeText, modeMarkup) == 0 {
+				TrackedAnswer(b, store, chatID, userID, "I could not open access settings. Select the chat again.", "", nil)
+				return true
 			}
 			store.SetState(chatID, userID, StateSettingWaiting)
-			store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_mode"})
+			store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_mode", "input_back_action": "forcejoin_add"})
 			return true
 		}
 
@@ -412,20 +329,13 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 			return true
 		}
-		RemoveTemporaryPrompts(b, curData)
-		safeDeleteMessage(b, chatID, msg.MessageId)
-		dismissReplyKeyboard(b, chatID)
+
 		panChat, _ := database.ToInt64(curData["forcejoin_panel_chat_id"])
 		panMid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
 		store.Clear(chatID, userID)
 		if panChat != 0 && panMid > 0 {
 			panelText, panelMarkup := BuildForceJoinPage(bg, db.DB, settings)
-			if RefreshSettingsPanel(b, panChat, panMid, panelText, panelMarkup) == 0 {
-				_, _ = b.SendMessage(userID, FormatSettingsPage(panelText), &gotgbot.SendMessageOpts{
-					ParseMode:   "HTML",
-					ReplyMarkup: panelMarkup,
-				})
-			}
+			RefreshSettingsPanel(b, panChat, panMid, panelText, panelMarkup)
 		}
 		return true
 	}
@@ -545,17 +455,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			pChat, _ := database.ToInt64(data["animation_panel_chat_id"])
 			pMid, _ := database.ToInt64(data["animation_panel_message_id"])
 			ClearStatePreservingPrompts(store, chatID, userID)
-			refreshed := RefreshAnimationPanel(bg, b, pChat, pMid, db.DB)
-			if refreshed == 0 && pChat != 0 {
-				var savedRaw bson.M
-				_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&savedRaw)
-				txt, mk := BuildAnimationPage(savedRaw)
-				_, _ = b.SendMessage(pChat, FormatSettingsPage(txt), &gotgbot.SendMessageOpts{
-					ParseMode:          "HTML",
-					ReplyMarkup:        mk,
-					LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-				})
-			}
+			RefreshAnimationPanel(bg, b, pChat, pMid, db.DB)
 			TrackedAnswer(b, store, chatID, userID, fmt.Sprintf("✨ Saved %d animation frames.", len(frames)), "", nil)
 			return true
 		}
@@ -637,9 +537,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		ClearStatePreservingPrompts(store, chatID, userID)
 		if pChat != 0 && pMid > 0 {
 			panelText, panelMarkup := BuildForceJoinPage(bg, db.DB, settings)
-			if RefreshSettingsPanel(b, pChat, pMid, panelText, panelMarkup) == 0 {
-				_, _ = b.SendMessage(userID, FormatSettingsPage(panelText), &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: panelMarkup})
-			}
+			RefreshSettingsPanel(b, pChat, pMid, panelText, panelMarkup)
 		}
 		TrackedAnswer(b, store, chatID, userID, "✨ Other Link added successfully.", "", nil)
 		return true
@@ -1146,21 +1044,6 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 
 	ClearStatePreservingPrompts(store, chatID, userID)
 	return true
-}
-
-func cancelForceJoinSetup(ctx context.Context, b *gotgbot.Bot, store *fsm.MemoryStorage, db *mongo.Database, settings *config.Settings, chatID, userID int64, notice string) {
-	pending := store.GetData(chatID, userID)
-	RemoveTemporaryPrompts(b, pending)
-	RemoveInputPrompt(b, pending)
-	ClearStatePreservingPrompts(store, chatID, userID)
-	dismissReplyKeyboard(b, chatID)
-	if pChat, ok1 := database.ToInt64(pending["forcejoin_panel_chat_id"]); ok1 && pChat != 0 {
-		if pMid, ok2 := database.ToInt64(pending["forcejoin_panel_message_id"]); ok2 && pMid > 0 {
-			panelText, panelMarkup := BuildForceJoinPage(ctx, db, settings)
-			RefreshSettingsPanel(b, pChat, pMid, panelText, panelMarkup)
-		}
-	}
-	TrackedAnswer(b, store, chatID, userID, notice, "", nil)
 }
 
 func splitCommandArg(text string) (string, bool) {

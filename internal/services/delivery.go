@@ -565,38 +565,43 @@ func skippableBatchCopyError(err error) bool {
 }
 
 func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, items []DeliveryItem, deeplink, requestKey string, skipUnavailable bool) (int, int, error) {
-	if len(items) == 0 {
+	resume, _ := ctx.Value(resumeContext{}).(*deliveryResume)
+	if len(items) == 0 && resume == nil {
 		return 0, 0, nil
 	}
 
 	settingsByKey := make(map[string]bson.M)
-	filters := bson.A{
-		bson.M{"key": "auto_delete", "enabled": true},
-		bson.M{"key": "after_delete", "enabled": true},
-		bson.M{"key": "custom_buttons"},
-	}
 	blinkEnabled := ctx.Value(deliveryBlinkContextKey{}) != nil
-	if blinkEnabled {
-		filters = append(filters, bson.M{"key": "animation", "file_animation_text": bson.M{"$exists": true, "$ne": ""}})
-	}
-	cur, err := db.Collection("settings").Find(ctx, bson.M{"$or": filters})
-	if err != nil {
-		return 0, 0, err
-	}
-	defer cur.Close(ctx)
-	for cur.Next(ctx) {
-		var doc bson.M
-		if err := cur.Decode(&doc); err != nil {
+	if resume != nil {
+		settingsByKey = resume.Settings
+	} else {
+		filters := bson.A{
+			bson.M{"key": "auto_delete", "enabled": true},
+			bson.M{"key": "after_delete", "enabled": true},
+			bson.M{"key": "custom_buttons"},
+		}
+		if blinkEnabled {
+			filters = append(filters, bson.M{"key": "animation", "file_animation_text": bson.M{"$exists": true, "$ne": ""}})
+		}
+		cur, err := db.Collection("settings").Find(ctx, bson.M{"$or": filters})
+		if err != nil {
 			return 0, 0, err
 		}
-		if k, ok := doc["key"].(string); ok {
-			settingsByKey[k] = doc
+		defer cur.Close(ctx)
+		for cur.Next(ctx) {
+			var doc bson.M
+			if err := cur.Decode(&doc); err != nil {
+				return 0, 0, err
+			}
+			if k, ok := doc["key"].(string); ok {
+				settingsByKey[k] = doc
+			}
 		}
-	}
-	if err := cur.Err(); err != nil {
-		return 0, 0, err
-	}
+		if err := cur.Err(); err != nil {
+			return 0, 0, err
+		}
 
+	}
 	auto := settingsByKey["auto_delete"]
 	var taskKey string
 	var minutes int
@@ -607,45 +612,47 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			suffix = fmt.Sprintf("%d:%s", userID, randomURLSafeToken(12))
 		}
 		taskKey = "batch-expiry:" + suffix
-		afterCfg := settingsByKey["after_delete"]
-		afterText, _ := afterCfg["text"].(string)
-		afterBtnText, _ := afterCfg["button_text"].(string)
-		cbEnabled, _ := afterCfg["callback_button_enabled"].(bool)
-		cbText, _ := afterCfg["callback_button_text"].(string)
+		if resume == nil {
+			afterCfg := settingsByKey["after_delete"]
+			afterText, _ := afterCfg["text"].(string)
+			afterBtnText, _ := afterCfg["button_text"].(string)
+			cbEnabled, _ := afterCfg["callback_button_enabled"].(bool)
+			cbText, _ := afterCfg["callback_button_text"].(string)
 
-		task := bson.M{
-			"user_id":                userID,
-			"message_ids":            bson.A{},
-			"deadline":               nil,
-			"interval_minutes":       minutes,
-			"deeplink":               deeplink,
-			"status":                 "delivering",
-			"updated_at":             time.Now().UTC(),
-			"messages_deleted":       false,
-			"after_delete_attempted": false,
-			"after_delete_snapshot": bson.M{
-				"enabled":                 afterCfg != nil,
-				"text":                    afterText,
-				"button_text":             afterBtnText,
-				"callback_button_enabled": cbEnabled,
-				"callback_button_text":    cbText,
-			},
-			"request_key": taskKey,
+			task := bson.M{
+				"user_id":                userID,
+				"message_ids":            bson.A{},
+				"deadline":               nil,
+				"interval_minutes":       minutes,
+				"deeplink":               deeplink,
+				"status":                 "delivering",
+				"updated_at":             time.Now().UTC(),
+				"messages_deleted":       false,
+				"after_delete_attempted": false,
+				"after_delete_snapshot": bson.M{
+					"enabled":                 afterCfg != nil,
+					"text":                    afterText,
+					"button_text":             afterBtnText,
+					"callback_button_enabled": cbEnabled,
+					"callback_button_text":    cbText,
+				},
+				"request_key": taskKey,
+			}
+			created, err := db.Collection("tasks").UpdateOne(
+				ctx,
+				bson.M{"request_key": taskKey},
+				bson.M{"$setOnInsert": task},
+				options.UpdateOne().SetUpsert(true),
+			)
+			if err != nil {
+				return 0, 0, err
+			}
+			if created.UpsertedCount != 1 {
+				return 0, 0, errors.New("delivery already scheduled")
+			}
 		}
-		created, err := db.Collection("tasks").UpdateOne(
-			ctx,
-			bson.M{"request_key": taskKey},
-			bson.M{"$setOnInsert": task},
-			options.UpdateOne().SetUpsert(true),
-		)
-		if err != nil {
-			return 0, 0, err
-		}
-		if created.UpsertedCount != 1 {
-			return 0, 0, errors.New("delivery already scheduled")
-		}
+
 	}
-
 	// Build fallback custom buttons (max 2)
 	var fallbackMarkup *gotgbot.InlineKeyboardMarkup
 	if customCfg := settingsByKey["custom_buttons"]; customCfg != nil {
@@ -673,7 +680,17 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	blinkPending := blinkEnabled
 	var delivered []int64
 	sentCount, failedCount := 0, 0
-	for _, item := range items {
+	if resume != nil {
+		sentCount, failedCount, delivered = resume.Sent, resume.Failed, resume.Delivered
+		if resume.Unknown {
+			deliveryErr = errors.New("earlier copy not confirmed")
+		}
+	}
+	track := func(remaining []DeliveryItem, notice bool) context.Context {
+		c := &deliveryResume{Bot: bot.Id, Chat: userID, Key: requestKey, Link: deeplink, Settings: settingsByKey, Sent: sentCount, Failed: failedCount, Delivered: delivered, Skip: skipUnavailable, Notice: notice, Unknown: deliveryErr != nil}
+		return c.track(ctx, db, remaining)
+	}
+	for index, item := range items {
 		if item.SourceChatID == 0 || item.SourceMessageID <= 0 || (userID < 0 && item.SourceChatID == userID) {
 			failedCount++
 			continue
@@ -691,7 +708,7 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			text, _ := settingsByKey["animation"]["file_animation_text"].(string)
 			sendDeliveryBlink(ctx, bot, userID, text)
 		}
-		sent, copyErr := bot.CopyMessageWithContext(ctx, userID, item.SourceChatID, item.SourceMessageID, opts)
+		sent, copyErr := bot.CopyMessageWithContext(track(items[index:], false), userID, item.SourceChatID, item.SourceMessageID, opts)
 		if copyErr == nil && (sent == nil || sent.MessageId <= 0) {
 			copyErr = errors.New("missing Telegram copy confirmation")
 		}
@@ -699,7 +716,10 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 			if skipUnavailable && skippableBatchCopyError(copyErr) {
 				continue
 			}
-			if !IsTelegramAPIError(copyErr) {
+			if !DefiniteRejection(copyErr) {
+				if ctx.Err() != nil || errors.Is(copyErr, context.Canceled) || errors.Is(copyErr, errInactiveDelivery) || errors.Is(copyErr, errRetryCheckpoint) {
+					return sentCount, failedCount, copyErr
+				}
 				deliveryErr = copyErr
 			}
 			slog.Warn("Delivery item failed", "source_message_id", item.SourceMessageID, "user_id", userID, "err", copyErr)
@@ -751,8 +771,11 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 				sendOpts.ParseMode = "HTML"
 			}
 			updates := bson.M{"status": "pending", "deadline": deadline, "updated_at": time.Now().UTC(), "message_ids": delivered}
-			alert, sendErr := bot.SendMessageWithContext(CustomContent(ctx), userID, noticeText, sendOpts)
+			alert, sendErr := bot.SendMessageWithContext(CustomContent(deliveryContent(track(nil, true))), userID, noticeText, sendOpts)
 			if sendErr != nil {
+				if errors.Is(sendErr, context.Canceled) || errors.Is(sendErr, errInactiveDelivery) || errors.Is(sendErr, errRetryCheckpoint) {
+					return sentCount, failedCount, sendErr
+				}
 				slog.Warn("Auto-delete notice could not be sent; file delivery remains successful", "err", sendErr)
 			} else if alert != nil && alert.MessageId > 0 {
 				updates["notice_message_id"] = alert.MessageId
@@ -927,12 +950,24 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 					if len(msgIDs) == 0 {
 						return errors.New("missing delivered message IDs")
 					}
-					if err := DeleteScheduledMessages(DurableRetry(ctx), bot, userID, msgIDs); err != nil {
-						slog.Warn("Could not bulk-delete messages; task will retry", "user_id", userID, "err", err)
-						return err
+					chunks := scheduledMessageIDChunks(msgIDs)
+					next, _ := database.ToInt64(task["next_delete_chunk"])
+					if next < 0 || next > int64(len(chunks)) {
+						return errors.New("invalid delete checkpoint")
 					}
-					if _, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$set": bson.M{"messages_deleted": true}}); err != nil {
-						return err
+					for i := int(next); i < len(chunks); i++ {
+						if err := DeleteScheduledMessages(DurableRetry(ctx), bot, userID, chunks[i]); err != nil {
+							slog.Warn("Could not bulk-delete messages; task will retry", "user_id", userID, "err", err)
+							return err
+						}
+						fields := bson.M{"next_delete_chunk": i + 1, "messages_deleted": i+1 == len(chunks)}
+						result, err := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"], "status": "processing"}, bson.M{"$set": fields})
+						if err != nil {
+							return err
+						}
+						if result.MatchedCount != 1 {
+							return errors.New("lost deletion claim")
+						}
 					}
 				}
 
@@ -1008,7 +1043,7 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 							return errUnknownSend
 						}
 						if _, err := bot.SendMessageWithContext(CustomContent(DurableRetry(ctx)), userID, text, opts); err != nil {
-							if !IsTelegramAPIError(err) {
+							if !DefiniteRejection(err) {
 								return errUnknownSend
 							}
 							if _, clearErr := db.Collection("tasks").UpdateOne(ctx, bson.M{"_id": task["_id"]}, bson.M{"$unset": bson.M{"after_sending": ""}}); clearErr != nil {
@@ -1052,7 +1087,7 @@ func expiryFailure(task bson.M, err error, now time.Time) bson.M {
 	default:
 		if seconds, limited := RetryAfterSeconds(err); limited {
 			set["status"] = "pending"
-			set["deadline"] = now.Add(time.Duration(seconds)*time.Second + time.Millisecond)
+			set["deadline"] = RetryDeadline(now, seconds)
 		} else if count < 3 {
 			set["status"] = "pending"
 			set["retry_count"] = count + 1

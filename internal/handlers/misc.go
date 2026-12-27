@@ -176,7 +176,8 @@ func editAboutPost(b *gotgbot.Bot, msg *gotgbot.Message, text string, markup *go
 
 func CancelFallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage != nil {
-		_, _ = b.DeleteMessage(ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, nil)
+		_, err := b.SendMessage(ctx.EffectiveMessage.Chat.Id, "There is no active operation to cancel.", nil)
+		return err
 	}
 	return nil
 }

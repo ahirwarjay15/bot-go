@@ -1390,19 +1390,6 @@ func cleanupPreviousFileCollection(bot *gotgbot.Bot, store *fsm.MemoryStorage, c
 	}
 }
 
-func deleteStartCommandAfter(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, msg *gotgbot.Message, delay bool) {
-	if msg == nil {
-		return
-	}
-	if delay {
-		cfg := LoadAnimationConfig(ctx, db)
-		if sp, ok := cfg["speed"].(float64); ok && sp > 0 {
-			time.Sleep(time.Duration(sp * float64(time.Second)))
-		}
-	}
-	_, _ = bot.DeleteMessage(msg.Chat.Id, msg.MessageId, nil)
-}
-
 func DeliverPayload(ctx context.Context, bot *gotgbot.Bot, db *database.Database, settings *config.Settings, userID int64, payload string, record bson.M, requestKey string) (int, int, error) {
 	me, err := services.GetBotIdentity(bot)
 	if err != nil || me == nil {
@@ -1448,7 +1435,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 				return err
 			}
 			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-			deleteStartCommandAfter(bg, b, db.DB, msg, true)
+			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 			return nil
 		}
 		if blocked, responded := GateOrPrompt(bg, b, msg, payload, settings, db, true); blocked {
@@ -1456,7 +1443,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 				return nil
 			}
 			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-			deleteStartCommandAfter(bg, b, db.DB, msg, true)
+			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 			return nil
 		}
 
@@ -1475,7 +1462,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		}
 		if sent > 0 {
 			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-			deleteStartCommandAfter(bg, b, db.DB, msg, false)
+			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 		}
 		if err != nil {
 			if services.IsTelegramAPIError(err) {
@@ -1487,7 +1474,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		}
 		isBatch := database.IsBatchRecord(record)
 		if isBatch && sent == 0 && failed > 0 {
-			_, _ = b.SendMessage(msg.Chat.Id, "<i><i>None of the batch files could be delivered.</i> The source messages may be unavailable.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+			_, _ = b.SendMessage(msg.Chat.Id, "<i>None of the batch files could be delivered. The source messages may be unavailable.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		} else if isBatch && failed > 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("Delivered %d files. %d could not be delivered.", sent, failed), nil)
 		} else if !isBatch && sent == 0 {
@@ -1497,15 +1484,15 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	}
 
 	if services.IsOwner(user.Id, settings) {
-		deleteStartCommandAfter(bg, b, db.DB, msg, true)
-		return nil
+		_, err := b.SendMessage(user.Id, "Open /settings to manage the bot, or send /file, /batch or /anime to create links.", nil)
+		return err
 	}
 	if blocked, responded := GateOrPrompt(bg, b, msg, "", settings, db, false); blocked {
 		if !responded {
 			return nil
 		}
 		cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-		deleteStartCommandAfter(bg, b, db.DB, msg, true)
+		safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 		return nil
 	}
 
@@ -1557,7 +1544,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		}
 	}
 	cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-	deleteStartCommandAfter(bg, b, db.DB, msg, true)
+	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 	return nil
 }
 

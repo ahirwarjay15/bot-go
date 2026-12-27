@@ -466,7 +466,7 @@ func SettingsKB(rows [][]kbButton) *gotgbot.InlineKeyboardMarkup {
 		for _, btn := range r {
 			txt := btn.Label
 			if !strings.HasPrefix(btn.Data, "settings:forcejoin_channel:") &&
-				!strings.HasPrefix(btn.Data, "settings:forcejoin_other_item:") {
+				!strings.HasPrefix(btn.Data, "settings:forcejoin_other_item:") && !strings.HasPrefix(btn.Data, "settings:forcejoin_other_remove:") && !strings.HasPrefix(btn.Data, "settings:mod_del:") && !strings.HasPrefix(btn.Data, "settings:forcejoin_del:") {
 				if txt == "BACK" {
 					txt = "❮❮ BACK"
 				}
@@ -497,14 +497,28 @@ func FormatSettingsPage(text string) string {
 	heading = strings.TrimSpace(strings.ReplaceAll(heading, "_", ""))
 	heading = strings.Join(strings.Fields(heading), " ")
 	if !strings.ContainsAny(heading, "<&") {
-		heading = strings.ToUpper(heading)
+		var first bool
+		heading = strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+			if mapped, ok := smallCapsMap[r]; ok {
+				if !first {
+					first = true
+					return r
+				}
+				return mapped
+			}
+			return r
+		}, heading)
 	}
 	for len(lines) > 0 && (strings.TrimSpace(lines[0]) == "" || reDividerOnlyLine.MatchString(lines[0])) {
 		lines = lines[1:]
 	}
 	body := strings.TrimRight(strings.Join(lines, "\n"), " \t\r\n")
 	title := fmt.Sprintf("<b><u>%s</u></b>", heading)
-	if body != "" && !strings.Contains(body, "<i>") && !strings.Contains(body, "</i>") {
+	if body != "" {
+		body = strings.ReplaceAll(strings.ReplaceAll(body, "<i>", ""), "</i>", "")
 		body = "<i>" + body + "</i>"
 	}
 	if body != "" {
@@ -517,7 +531,7 @@ func FormatInputPrompt(prompt string) string {
 	text := prompt
 	if strings.Contains(text, "<") && strings.Contains(text, ">") {
 		lower := strings.ToLower(text)
-		if strings.Contains(lower, "<i>") && strings.Contains(lower, "</i>") {
+		if strings.HasPrefix(lower, "<i>") && strings.HasSuffix(lower, "</i>") {
 			return text
 		}
 		return "<i>" + text + "</i>"
@@ -614,7 +628,13 @@ func RemoveTemporaryPrompts(b *gotgbot.Bot, data map[string]any) {
 			continue
 		}
 		seen[ref] = struct{}{}
-		safeDeleteMessage(b, ref.ChatID, ref.MessageID)
+	}
+	byChat := make(map[int64][]int64)
+	for ref := range seen {
+		byChat[ref.ChatID] = append(byChat[ref.ChatID], ref.MessageID)
+	}
+	for chat, ids := range byChat {
+		_ = services.DeleteScheduledMessages(context.Background(), b, chat, ids)
 	}
 }
 
@@ -651,19 +671,7 @@ func EditSettingsPage(b *gotgbot.Bot, q *gotgbot.CallbackQuery, text string, key
 	if services.IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
 		return msg
 	}
-	sendOpts := &gotgbot.SendMessageOpts{
-		ParseMode:          "HTML",
-		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-	}
-	if keyboard != nil {
-		sendOpts.ReplyMarkup = keyboard
-	}
-	replacement, sendErr := b.SendMessage(msg.Chat.Id, formatted, sendOpts)
-	if sendErr != nil || replacement == nil {
-		return msg
-	}
-	safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
-	return replacement
+	return nil
 }
 
 func RefreshSettingsPanel(b *gotgbot.Bot, chatID, messageID int64, text string, keyboard *gotgbot.InlineKeyboardMarkup) int64 {
@@ -684,19 +692,7 @@ func RefreshSettingsPanel(b *gotgbot.Bot, chatID, messageID int64, text string, 
 	if err == nil || (services.IsTelegramBadRequest(err) && strings.Contains(strings.ToLower(err.Error()), "message is not modified")) {
 		return messageID
 	}
-	sendOpts := &gotgbot.SendMessageOpts{
-		ParseMode:          "HTML",
-		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-	}
-	if keyboard != nil {
-		sendOpts.ReplyMarkup = keyboard
-	}
-	rep, sendErr := b.SendMessage(chatID, pageText, sendOpts)
-	if sendErr != nil || rep == nil {
-		return 0
-	}
-	safeDeleteMessage(b, chatID, messageID)
-	return rep.MessageId
+	return 0
 }
 
 func RefreshAnimationPanel(ctx context.Context, b *gotgbot.Bot, chatID, messageID int64, db *mongo.Database) int64 {
@@ -803,50 +799,7 @@ func hasMediaPoster(cfg bson.M) bool {
 	return false
 }
 
-func dismissReplyKeyboard(b *gotgbot.Bot, chatID int64) {
-	if chatID == 0 {
-		return
-	}
-	m, err := b.SendMessage(chatID, " ", &gotgbot.SendMessageOpts{
-		ReplyMarkup: gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true},
-	})
-	if err == nil && m != nil {
-		safeDeleteMessage(b, chatID, m.MessageId)
-	}
-}
-
-func forceJoinChatPickerKeyboard() *gotgbot.ReplyKeyboardMarkup {
-	adminRights := &gotgbot.ChatAdministratorRights{CanManageChat: true}
-	return &gotgbot.ReplyKeyboardMarkup{
-		Keyboard: [][]gotgbot.KeyboardButton{
-			{
-				{
-					Text: "ᴄʜᴀɴɴᴇʟ",
-					RequestChat: &gotgbot.KeyboardButtonRequestChat{
-						RequestId:               5102,
-						ChatIsChannel:           true,
-						UserAdministratorRights: adminRights,
-						RequestTitle:            true,
-						RequestUsername:         true,
-					},
-				},
-				{
-					Text: "ɢʀᴏᴜᴘ",
-					RequestChat: &gotgbot.KeyboardButtonRequestChat{
-						RequestId:               5101,
-						ChatIsChannel:           false,
-						UserAdministratorRights: adminRights,
-						RequestTitle:            true,
-						RequestUsername:         true,
-					},
-				},
-			},
-			{{Text: "ᴏᴛʜᴇʀ ʟɪɴᴋꜱ"}},
-		},
-		ResizeKeyboard:  true,
-		OneTimeKeyboard: true,
-	}
-}
+func forceJoinChatPickerKeyboard() *gotgbot.ReplyKeyboardMarkup { return chatPicker(5102, 5101) }
 
 func RefreshButtonPanel(ctx context.Context, b *gotgbot.Bot, chatID, messageID int64, db *mongo.Database, kind string) {
 	if chatID == 0 || messageID <= 0 {
@@ -929,4 +882,9 @@ func RefreshAutoButtonPanel(ctx context.Context, b *gotgbot.Bot, chatID, message
 		ReplyMarkup:        *keyboard,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
 	})
+}
+
+// Keep the URL and the copy button payload identical, including query parameters.
+func linkResult(title, link string) string {
+	return FormatSettingsPage(title + "\n✨ Your link is ready. Use Copy to share it with others.\n\n" + html.EscapeString(link))
 }

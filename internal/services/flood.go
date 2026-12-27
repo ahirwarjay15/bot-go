@@ -22,6 +22,8 @@ func CustomContent(ctx context.Context) context.Context {
 
 type queuedRetry struct{}
 
+var errRetryCheckpoint = errors.New("delivery retry checkpoint failed")
+
 // DurableRetry lets an existing queue reschedule its own rejected mutation.
 func DurableRetry(ctx context.Context) context.Context {
 	return context.WithValue(ctx, queuedRetry{}, true)
@@ -68,9 +70,20 @@ func (g *deadlineGate) wait(ctx context.Context) error {
 // Only a confirmed Telegram rejection is replayable. Recheck the shared
 // deadline after every wake because another request can extend the wait.
 func (g *deadlineGate) do(ctx context.Context, send func() (json.RawMessage, error)) (json.RawMessage, error) {
+	checkpoint, tracked := ctx.Value(floodCheckpoint{}).(retryCheckpoint)
+	paused := false
 	for {
 		if err := g.wait(ctx); err != nil {
 			return nil, err
+		}
+		if paused {
+			if err := checkpoint.claim(ctx); err != nil {
+				return nil, errors.Join(errRetryCheckpoint, err)
+			}
+			paused = false
+			if err := g.wait(ctx); err != nil {
+				return nil, err
+			}
 		}
 		result, err := send()
 		seconds, limited := RetryAfterSeconds(err)
@@ -86,12 +99,21 @@ func (g *deadlineGate) do(ctx context.Context, send func() (json.RawMessage, err
 		}
 		g.mu.Unlock()
 		if later && g.save != nil {
-			checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			saveErr := g.save(checkpoint, until)
+			checkpointCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			saveErr := g.save(checkpointCtx, until)
 			cancel()
 			if saveErr != nil {
 				slog.Error("Could not persist Telegram retry deadline", "err", saveErr)
 			}
+		}
+		if tracked {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			saveErr := checkpoint.save(saveCtx, until)
+			cancel()
+			if saveErr != nil {
+				return nil, errors.Join(errRetryCheckpoint, saveErr)
+			}
+			paused = true
 		}
 		if ctx.Value(queuedRetry{}) != nil {
 			return nil, err
@@ -122,4 +144,9 @@ func (c *NoPreviewBotClient) attachLease(ctx context.Context, db *mongo.Database
 		}
 	}
 	return nil
+}
+
+// RetryDeadline rounds up only to the resolution supported by BSON dates.
+func RetryDeadline(now time.Time, seconds int64) time.Time {
+	return now.Add(time.Duration(seconds)*time.Second + time.Millisecond - time.Nanosecond).Truncate(time.Millisecond)
 }

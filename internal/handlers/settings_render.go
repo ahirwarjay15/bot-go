@@ -52,7 +52,7 @@ func botDisplayNameLink(me *gotgbot.User) string {
 }
 
 func settingsHomeText(me *gotgbot.User) string {
-	return FormatSettingsPage(fmt.Sprintf("SETTINGS\n\n<i>✰ Name: %s</i>\n\n<i>Configure Bot Settings Using the Buttons Below.</i>", botDisplayNameLink(me)))
+	return FormatSettingsPage(fmt.Sprintf("SETTINGS\n\n<i>✰ Name: %s</i>\n\n<i>Choose a feature below to review or change its settings.</i>", botDisplayNameLink(me)))
 }
 
 func RenderSettingsHome(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
@@ -154,7 +154,7 @@ func BuildForceJoinPage(ctx context.Context, db *mongo.Database, settings *confi
 	}
 	rows = append(rows,
 		[]kbButton{{"CAPTION", "settings:forcejoin_message"}, {"MEDIA", "settings:forcejoin_media"}},
-		[]kbButton{{"VERIFY", "settings:forcejoin_verify_text"}},
+		[]kbButton{{"VERIFY", "settings:forcejoin_verify_text"}, {"OTHER LINKS", "settings:forcejoin_other_links"}},
 		[]kbButton{{"❮❮ BACK", "settings:home"}},
 	)
 	statusStr := "DISABLED ❌"
@@ -217,11 +217,11 @@ func RenderForceJoinMessage(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
 }
 
 func invalidCaptionPageText() string {
-	return "<b>CAPTION</b>\n\n<i>Customize and personalize bot's invalid message caption.</i>"
+	return "<b>CAPTION</b>\n\n<i>Edit the text and formatting of your bot’s invalid message caption.</i>"
 }
 
 func startCaptionPageText() string {
-	return "<b>CAPTION</b>\n\n<i>Customize and personalize bot's start message caption.</i>"
+	return "<b>CAPTION</b>\n\n<i>Edit the text and formatting of your bot’s start message caption.</i>"
 }
 
 func RenderInvalidText(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
@@ -258,9 +258,13 @@ func RenderStart(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, 
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "start_message"}).Decode(&cfg)
 	capS, medS, abS := StartStatusLines(cfg)
 	enabled := true
-	if v, ok := cfg["enabled"].(bool); ok { enabled = v }
+	if v, ok := cfg["enabled"].(bool); ok {
+		enabled = v
+	}
 	status, toggle := "Enabled", "DISABLE"
-	if !enabled { status, toggle = "Disabled", "ENABLE" }
+	if !enabled {
+		status, toggle = "Disabled", "ENABLE"
+	}
 	text := fmt.Sprintf("START MESSAGE\n\nCustomize bot's start message using the following options.\n\nStatus: %s\nCaption: %s\nMedia: %s\nAbout: %s", status, capS, medS, abS)
 	EditSettingsPage(b, q, text, SettingsKB([][]kbButton{
 		{{"CAPTION", "settings:start_text"}, {"MEDIA", "settings:start_poster"}},
@@ -309,7 +313,7 @@ func RenderStartPoster(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQ
 	if hasMediaPoster(cfg) {
 		row = append(row, kbButton{"REMOVE", "settings:start_poster_remove"})
 	}
-	EditSettingsPage(b, q, "MEDIA\n\nInclude an image or GIF with your start message.", SettingsKB([][]kbButton{
+	EditSettingsPage(b, q, "MEDIA\n\nChoose a photo or GIF to include in the welcome message.", SettingsKB([][]kbButton{
 		row,
 		{{"❮❮ BACK", "settings:start"}},
 	}))
@@ -472,7 +476,9 @@ func RenderInvalid(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "invalid_post"}).Decode(&cfg)
 	enabled, _ := cfg["enabled"].(bool)
 	status, toggle := "Disabled", "ENABLE"
-	if enabled { status, toggle = "Enabled", "DISABLE" }
+	if enabled {
+		status, toggle = "Enabled", "DISABLE"
+	}
 	capText, _ := cfg["text"].(string)
 	capStatus := "Added ✅"
 	if capText == "" || capText == DefaultInvalid {
@@ -557,7 +563,7 @@ func RenderShortener(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQue
 	var cfg bson.M
 	err := db.Collection("settings").FindOne(ctx, bson.M{"key": "shortener", "enabled": true}).Decode(&cfg)
 	if err != nil {
-		EditSettingsPage(b, q, "LINK SHORTENER\nAdd a shortener provider to shorten links.", SettingsKB([][]kbButton{
+		EditSettingsPage(b, q, "LINK SHORTENER\nConnect a provider to shorten links with the /shortener command.", SettingsKB([][]kbButton{
 			{{"✚ ADD", "settings:shortener_add"}},
 			{{"❮❮ BACK", "settings:home"}},
 		}))
@@ -606,8 +612,8 @@ func RenderCustomButtons(ctx context.Context, b *gotgbot.Bot, q *gotgbot.Callbac
 	if len(buttons) < 2 {
 		rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "✚", CallbackData: "settings:custom_button_add"}})
 	}
-	rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: "❮❮ BACK", CallbackData: "settings:home"}})
-	EditSettingsPage(b, q, "CUSTOM BUTTON\n\nYou can add a custom buttons to your files.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
+	rows = append(rows, []gotgbot.InlineKeyboardButton{{Text: UnicodeButtons("❮❮ BACK"), CallbackData: "settings:home"}})
+	EditSettingsPage(b, q, "CUSTOM BUTTON\n\nAdd up to two link buttons to the files delivered by the bot.", &gotgbot.InlineKeyboardMarkup{InlineKeyboard: rows})
 }
 
 func RenderMods(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
@@ -637,7 +643,7 @@ func RenderMods(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, d
 	if len(lines) > 0 {
 		body = strings.Join(lines, "\n")
 	}
-	EditSettingsPage(b, q, "MODERATORS\nModerators can manage bot features, including broadcasting.\n\nModerators List\n"+body, SettingsKB(rows))
+	EditSettingsPage(b, q, "MODERATORS\nManage the moderator list. Only owners can change bot settings or send broadcasts.\n\nModerators List\n"+body, SettingsKB(rows))
 }
 
 func SendButtonSettingsReplyPanel(ctx context.Context, b *gotgbot.Bot, msg *gotgbot.Message, db *mongo.Database, kind string, panelChatID, panelMessageID int64) {

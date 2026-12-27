@@ -53,7 +53,7 @@ func TestStaleCollectionPanel(t *testing.T) {
 	}
 }
 func TestOwnerPanelFormatting(t *testing.T) {
-	if got := FormatSettingsPage("settings\n\n\nHelp"); got != "<b><u>SETTINGS</u></b>\n\n<i>Help</i>" {
+	if got := FormatSettingsPage("settings\n\n\nHelp"); got != "<b><u>Sᴇᴛᴛɪɴɢꜱ</u></b>\n\n<i>Help</i>" {
 		t.Fatal(got)
 	}
 	for _, row := range settingsHomeKB().InlineKeyboard {
@@ -89,7 +89,7 @@ func TestAnimeAutomationButtonAndRetry(t *testing.T) {
 
 func TestSettingsHomeActualIdentityAndPlaceholder(t *testing.T) {
 	got := settingsHomeText(&gotgbot.User{FirstName: "Luffy & Co", Username: "LuffyBot"})
-	if !strings.HasPrefix(got, "<b><u>SETTINGS</u></b>\n\n") || !strings.Contains(got, `<a href="https://t.me/LuffyBot">Luffy &amp; Co</a>`) {
+	if !strings.HasPrefix(got, "<b><u>Sᴇᴛᴛɪɴɢꜱ</u></b>\n\n") || !strings.Contains(got, `<a href="https://t.me/LuffyBot">Luffy &amp; Co</a>`) {
 		t.Fatal(got)
 	}
 	placeholder := settingsHomeText(&gotgbot.User{FirstName: "<missing>", Username: "<missing>"})

@@ -164,6 +164,9 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		return context.Cause(leaseCtx)
 	}
 	slog.Info("Recovering pending delivery checkpoints", "bot_id", bot.Id)
+	if err := recoverFloodDeliveries(leaseCtx, bot, db); err != nil {
+		return fmt.Errorf("recover interrupted copies: %w", err)
+	}
 	if err := RecoverDeliveries(leaseCtx, db); err != nil {
 		return fmt.Errorf("recover delivery checkpoints: %w", err)
 	}

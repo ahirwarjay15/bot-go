@@ -37,7 +37,7 @@ func NewNoPreviewBotClient() *NoPreviewBotClient {
 	}
 	return &NoPreviewBotClient{
 		flood: floodGate{
-			outgoing: deadlineGate{scope: "outgoing"},
+			outgoing:    deadlineGate{scope: "outgoing"},
 			pollingGate: deadlineGate{scope: "polling"},
 		},
 		BaseBotClient: &gotgbot.BaseBotClient{
@@ -239,4 +239,10 @@ func GetChatMemberByRef(ctx context.Context, bot *gotgbot.Bot, chatRef string, u
 		return ChatMemberStatus{}, err
 	}
 	return out, nil
+}
+
+// DefiniteRejection excludes timeouts and server errors with unknown outcomes.
+func DefiniteRejection(err error) bool {
+	var tg *gotgbot.TelegramError
+	return errors.As(err, &tg) && tg.Code >= 400 && tg.Code < 500 && tg.Code != 408
 }

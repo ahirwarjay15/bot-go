@@ -318,7 +318,7 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 	kb := copyLinkKeyboard(link)
 	confirmed := false
 	if promptMid > 0 {
-		_, _, editErr := editMessageText(b, link, &gotgbot.EditMessageTextOpts{ChatId: msg.Chat.Id, MessageId: promptMid, ReplyMarkup: *kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
+		_, _, editErr := editMessageText(b, linkResult("BATCH LINK", link), &gotgbot.EditMessageTextOpts{ParseMode: "HTML", ChatId: msg.Chat.Id, MessageId: promptMid, ReplyMarkup: *kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}})
 		confirmed = editErr == nil
 		if editErr != nil && !services.IsTelegramBadRequest(editErr) {
 			slog.Warn("Batch link edit unconfirmed", "err", editErr)
@@ -326,7 +326,7 @@ func HandleBatchInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setting
 		}
 	}
 	if !confirmed {
-		if _, err := b.SendMessage(msg.Chat.Id, link, &gotgbot.SendMessageOpts{ReplyMarkup: kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}}); err != nil {
+		if _, err := b.SendMessage(msg.Chat.Id, linkResult("BATCH LINK", link), &gotgbot.SendMessageOpts{ParseMode: "HTML", ReplyMarkup: kb, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}}); err != nil {
 			return true
 		}
 	}

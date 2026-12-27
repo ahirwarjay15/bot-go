@@ -70,7 +70,7 @@ func shortenAndReply(b *gotgbot.Bot, msg *gotgbot.Message, settings *config.Sett
 			{Text: "ᴄᴏᴘʏ", CopyText: &gotgbot.CopyTextButton{Text: result}},
 		}},
 	}
-	_, err = b.SendMessage(msg.Chat.Id, result, &gotgbot.SendMessageOpts{
+	_, err = b.SendMessage(msg.Chat.Id, linkResult("SHORT LINK", result), &gotgbot.SendMessageOpts{ParseMode: "HTML",
 		ReplyMarkup:        kb,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
 	})
