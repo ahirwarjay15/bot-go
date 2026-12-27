@@ -52,7 +52,7 @@ func botDisplayNameLink(me *gotgbot.User) string {
 }
 
 func settingsHomeText(me *gotgbot.User) string {
-	return FormatSettingsPage(fmt.Sprintf("SETTINGS\n\n<i>✰ Name: %s</i>\n\n<i>Choose a feature below to review or change its settings.</i>", botDisplayNameLink(me)))
+	return FormatSettingsPage(fmt.Sprintf("SETTINGS\n\n<i>✰ Nᴀᴍᴇ: %s</i>\n\n<i>Choose a feature below to review or change its settings.</i>", botDisplayNameLink(me)))
 }
 
 func RenderSettingsHome(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
