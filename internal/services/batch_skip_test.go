@@ -9,13 +9,21 @@ import (
 
 func TestSkippableBatchCopyError(t *testing.T) {
 	for _, tc := range []struct {
-		code int
+		code                int
 		method, description string
-		want bool
+		want                bool
 	}{
 		{400, "copyMessage", "Bad Request: message to copy not found", true},
 		{400, "copyMessage", "Bad Request: message can't be copied", true},
 		{400, "copyMessage", "Bad Request: service messages cannot be copied", true},
+		{400, "copyMessage", "Bad Request: message to forward not found", true},
+		{400, "copyMessage", "Bad Request: MESSAGE_ID_INVALID", true},
+		{400, "copyMessage", "Bad Request: message not found", true},
+		{400, "copyMessage", "Bad Request: service message can’t be copied.", true},
+		{400, "copyMessage", "Bad Request: service messages cannot be forwarded", true},
+		{400, "copyMessage", "Bad Request: message can't be forwarded", false},
+		{400, "copyMessage", "Bad Request: not found", false},
+		{500, "copyMessage", "message to copy not found", false},
 		{400, "copyMessage", "Bad Request: chat not found", false},
 		{400, "copyMessage", "Bad Request: BUTTON_URL_INVALID", false},
 		{403, "copyMessage", "Forbidden: bot was blocked by the user", false},

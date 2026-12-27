@@ -204,7 +204,7 @@ func TestLocalPublicStart(t *testing.T) {
 	}
 	defer db.Close(context.Background())
 	defer db.DB.Drop(context.Background())
-	if _, err := db.DB.Collection("files").InsertOne(ctx, bson.M{"key": "AbC1234", "id": "81,82"}); err != nil {
+	if _, err := db.DB.Collection("files").InsertOne(ctx, bson.M{"key": "AbC1234", "id": "81,82,83,84,85"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.DB.Collection("moderators").InsertOne(ctx, bson.M{"user_id": 15}); err != nil {
@@ -222,7 +222,22 @@ func TestLocalPublicStart(t *testing.T) {
 			if r.FormValue("from_chat_id") != "-1234" || r.FormValue("chat_id") != "15" {
 				t.Error("wrong destination")
 			}
+			description := map[string]string{
+				"82": "Bad Request: message to copy not found",
+				"83": "Bad Request: service message can't be copied",
+				"84": "Bad Request: MESSAGE_ID_INVALID",
+			}[r.FormValue("message_id")]
+			if description != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"ok":false,"error_code":400,"description":%q}`, description)
+				return
+			}
 			fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, 100+len(calls))
+		case "sendMessage":
+			if r.FormValue("text") != unavailableBatch {
+				t.Errorf("unexpected batch warning: %s", r.FormValue("text"))
+			}
+			io.WriteString(w, `{"ok":true,"result":{"message_id":200}}`)
 		case "deleteMessage":
 			io.WriteString(w, `{"ok":true,"result":true}`)
 		default:
@@ -241,6 +256,18 @@ func TestLocalPublicStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := db.DB.Collection("delivery_requests").FindOne(ctx, bson.M{"request_key": "start:15:7", "status": "done", "sent": 2, "failed": 0}).Err(); err != nil {
+		t.Fatal("skipped messages counted as failures", err)
+	}
+	if _, err := db.DB.Collection("files").InsertOne(ctx, bson.M{"key": "Def1234", "id": "82,83"}); err != nil {
+		t.Fatal(err)
+	}
+	empty := *msg
+	empty.MessageId = 9
+	empty.Text = "/start Def1234abcdefghijklmno"
+	if err := HandleStartCommand(bot, &ext.Context{EffectiveMessage: &empty}, cfg, db, store); err != nil {
+		t.Fatal(err)
+	}
 	if ok, err := database.SetUserBanned(ctx, db.DB, 15, true); err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -251,7 +278,7 @@ func TestLocalPublicStart(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(calls, ",") != "copyMessage:81,copyMessage:82,deleteMessage:7" {
+	if strings.Join(calls, ",") != "copyMessage:81,copyMessage:82,copyMessage:83,copyMessage:84,copyMessage:85,deleteMessage:7,copyMessage:82,copyMessage:83,sendMessage:" {
 		t.Fatal(calls)
 	}
 }

@@ -556,9 +556,17 @@ func skippableBatchCopyError(err error) bool {
 		return false
 	}
 	description := strings.TrimSpace(strings.ToLower(tgErr.Description))
-	description = strings.TrimPrefix(description, "bad request: ")
+	description = strings.TrimSpace(strings.TrimPrefix(description, "bad request:"))
+	description = strings.TrimSuffix(description, ".")
+	description = strings.ReplaceAll(description, "’", "'")
 	switch description {
-	case "message to copy not found", "message can't be copied", "message cannot be copied", "service messages can't be copied", "service messages cannot be copied":
+	case "message to copy not found", "message to forward not found", "message not found",
+		"message_id_invalid", "message id invalid", "message to copy was deleted",
+		"message can't be copied", "message cannot be copied",
+		"service message can't be copied", "service message cannot be copied",
+		"service messages can't be copied", "service messages cannot be copied",
+		"service message can't be forwarded", "service message cannot be forwarded",
+		"service messages can't be forwarded", "service messages cannot be forwarded":
 		return true
 	}
 	return false

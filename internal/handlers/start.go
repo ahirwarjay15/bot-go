@@ -1402,6 +1402,8 @@ func DeliverPayload(ctx context.Context, bot *gotgbot.Bot, db *database.Database
 	return services.DeliverReference(ctx, bot, db.DB, settings, userID, record, link, requestKey)
 }
 
+const unavailableBatch = "<i>No files are available in this batch. The source messages may have been deleted or cannot be copied.</i>"
+
 // HandleStartCommand processes /start with optional 22-char deeplink payloads.
 func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database, store *fsm.MemoryStorage) error {
 	msg := ctx.EffectiveMessage
@@ -1473,8 +1475,8 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			return nil
 		}
 		isBatch := database.IsBatchRecord(record)
-		if isBatch && sent == 0 && failed > 0 {
-			_, _ = b.SendMessage(msg.Chat.Id, "<i>None of the batch files could be delivered. The source messages may be unavailable.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		if isBatch && sent == 0 {
+			_, _ = b.SendMessage(msg.Chat.Id, unavailableBatch, &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		} else if isBatch && failed > 0 {
 			_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("Delivered %d files. %d could not be delivered.", sent, failed), nil)
 		} else if !isBatch && sent == 0 {
@@ -1986,8 +1988,8 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 	isBatch := database.IsBatchRecord(record)
-	if isBatch && sent == 0 && failed > 0 {
-		_, _ = b.SendMessage(userID, "<i>None of the batch files could be delivered.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+	if isBatch && sent == 0 {
+		_, _ = b.SendMessage(userID, unavailableBatch, &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	} else if !isBatch && sent == 0 {
 		_, _ = b.SendMessage(userID, "<i>This file is currently unavailable. The source message may have been deleted or become inaccessible.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 	}
