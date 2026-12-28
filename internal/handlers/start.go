@@ -1413,7 +1413,7 @@ func readGate(ctx context.Context, db *mongo.Database) gateSnapshot {
 
 // Start membership requests before waiting for Telegram to send the first frame.
 // JoinStatus fans out one temporary check per chat and batches pending requests.
-func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, msg *gotgbot.Message, channels []string, channelConfigs map[string]bson.M, animCfg bson.M, selectedMedia *ForceJoinMedia, directDeeplink bool) ([]string, *gotgbot.Message, *gateAnimState) {
+func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, msg *gotgbot.Message, channels []string, channelConfigs map[string]bson.M, animCfg bson.M, selectedMedia *ForceJoinMedia) ([]string, *gotgbot.Message, *gateAnimState) {
 	var anim *gateAnimState
 	animEnabled, _ := animCfg["enabled"].(bool)
 	animMode, _ := animCfg["mode"].(string)
@@ -1445,10 +1445,9 @@ func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 	}
 
 	checks.Wait()
-	// Only a successful direct file link can stop mid-round. Plain /start,
-	// missing subscriptions and Verify callbacks still wait for the first round.
-	if anim != nil && animMode == "message" && (!directDeeplink || len(missing) > 0) {
-		// A slow last edit can leave no timer gap before the next round.
+	// Finish the first message round on every route, even on a fast pass.
+	// Single-frame animations signal completion immediately.
+	if anim != nil && animMode == "message" {
 		anim.stopAfterCycle.Store(true)
 		<-anim.cycleCh
 	}
@@ -1473,7 +1472,7 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 		animMode = "poster"
 	}
 
-	missing, animPost, anim := verifyWithAnimation(ctx, bot, db.DB, user.Id, msg, channels, channelConfigs, animCfg, selectedMedia, payload != "")
+	missing, animPost, anim := verifyWithAnimation(ctx, bot, db.DB, user.Id, msg, channels, channelConfigs, animCfg, selectedMedia)
 	if len(missing) == 0 {
 		frameID := anim.finish()
 		if animPost != nil {
@@ -2066,7 +2065,7 @@ func (pages *CommandPages) HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context
 	if services.IsOwner(userID, settings) {
 		channels = nil
 	}
-	missing, animPost, anim := verifyWithAnimation(bg, b, db.DB, userID, oldPost, channels, channelConfigs, animCfg, selectedMedia, false)
+	missing, animPost, anim := verifyWithAnimation(bg, b, db.DB, userID, oldPost, channels, channelConfigs, animCfg, selectedMedia)
 
 	retireOld := func(next int64) {
 		if oldPost != nil && oldPost.MessageId != next {

@@ -68,7 +68,7 @@ func TestForceGateTiming(t *testing.T) {
 				}
 				cfg := NormalizeAnimationConfig(bson.M{"mode": tc.mode, "speed": 0.2, "frames": bson.A{"one", "two", "three"}[:tc.frames]})
 				begin := time.Now()
-				missing, post, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media, false)
+				missing, post, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media)
 				id := anim.finish()
 				if len(missing) != 0 || client.checks.Load() != 2 || (post != nil) != (media != nil) || (id == 42) != (tc.mode == "message") {
 					t.Fatal("wrong verification or animation result")
@@ -83,29 +83,28 @@ func TestForceGateTiming(t *testing.T) {
 
 // Simulated time distinguishes a skipped minimum from a skipped verification.
 func TestMessageGateRounds(t *testing.T) {
-	for _, route := range []string{"direct", "verify"} {
-		for _, blocked := range []bool{false, true} {
-			for _, delay := range []time.Duration{50 * time.Millisecond, 30 * time.Second} {
-				t.Run(fmt.Sprintf("%s/blocked=%t/%s", route, blocked, delay), func(t *testing.T) {
-					synctest.Test(t, func(t *testing.T) {
-						c := &gateTestClient{delay: delay, blocked: blocked}
-						bot := &gotgbot.Bot{BotClient: c}
-						cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three"}})
-						begin := time.Now()
-						missing, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First"}, nil, cfg, nil, route == "direct")
-						anim.finish()
-						want, edits := delay, int32(0)
-						if delay == 30*time.Second {
-							edits = 29 // Initial send + 29 edits = ten complete three-frame rounds.
-						} else if blocked || route == "verify" {
-							want, edits = 500*time.Millisecond, 2
-						}
-						if (len(missing) > 0) != blocked || c.checks.Load() != 1 || c.first.Load() != 1 || c.edits.Load() != edits || time.Since(begin) != want {
-							t.Fatalf("missing=%v checks=%d first=%d edits=%d elapsed=%v", missing, c.checks.Load(), c.first.Load(), c.edits.Load(), time.Since(begin))
-						}
-					})
+
+	for _, blocked := range []bool{false, true} {
+		for _, delay := range []time.Duration{50 * time.Millisecond, 350 * time.Millisecond, 30 * time.Second} {
+			t.Run(fmt.Sprintf("blocked=%t/%s", blocked, delay), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					c := &gateTestClient{delay: delay, blocked: blocked}
+					bot := &gotgbot.Bot{BotClient: c}
+					cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three"}})
+					begin := time.Now()
+					missing, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First"}, nil, cfg, nil)
+					anim.finish()
+					want, edits := delay, int32(0)
+					if delay == 30*time.Second {
+						edits = 29 // Initial send + 29 edits = ten complete three-frame rounds.
+					} else {
+						want, edits = 500*time.Millisecond, 2
+					}
+					if (len(missing) > 0) != blocked || c.checks.Load() != 1 || c.first.Load() != 1 || c.edits.Load() != edits || time.Since(begin) != want {
+						t.Fatalf("missing=%v checks=%d first=%d edits=%d elapsed=%v", missing, c.checks.Load(), c.first.Load(), c.edits.Load(), time.Since(begin))
+					}
 				})
-			}
+			})
 		}
 	}
 }
@@ -231,7 +230,7 @@ func TestSlowMessageStopsAfterRequiredRound(t *testing.T) {
 		c := &timedFrameClient{latency: 400 * time.Millisecond}
 		bot := &gotgbot.Bot{BotClient: c}
 		cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three", "four"}})
-		_, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, nil, nil, cfg, nil, false)
+		_, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, nil, nil, cfg, nil)
 		anim.finish()
 		if len(c.starts) != 4 {
 			t.Fatalf("got %d frames after completed verification, want one round of four", len(c.starts))

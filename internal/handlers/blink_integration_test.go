@@ -68,7 +68,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			blocked, retry := tc.blocked, tc.retry
 			noDelivery := blocked || tc.missing
 			animated := tc.gated && !tc.disabled
-			requireRound := animated && !tc.single && !tc.poster && (blocked || retry)
+			requireRound := animated && !tc.single && !tc.poster
 			frameDelete := make(chan struct{})
 			participants := int32(4)
 			if tc.disabled || tc.name == "plain-start" {
