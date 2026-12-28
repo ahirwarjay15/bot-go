@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -54,11 +55,12 @@ type gateKey struct {
 }
 
 type gateAnimState struct {
-	stopCh     chan struct{}
-	doneCh     chan struct{}
-	cycleCh    chan struct{}
-	cycleOnce  sync.Once
-	separateID int64
+	stopCh         chan struct{}
+	doneCh         chan struct{}
+	cycleCh        chan struct{}
+	cycleOnce      sync.Once
+	stopAfterCycle atomic.Bool
+	separateID     int64
 }
 
 // Each verification owns its animation, even for overlapping identical links.
@@ -1051,8 +1053,10 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, gateMessage *gotgbot.Mes
 	speedDur := time.Duration(speed * float64(time.Second))
 
 	var separateID int64
+	var firstSend time.Time
 	if mode == "message" {
 		first := AnimationFrameText(frames[0])
+		firstSend = time.Now()
 		msg, err := bot.SendMessage(userID, first, &gotgbot.SendMessageOpts{
 			ParseMode:          "HTML",
 			LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
@@ -1090,6 +1094,11 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, gateMessage *gotgbot.Mes
 		const maxMessageRounds = 10
 		rounds := 0
 		nextBeat := time.Now().Add(speedDur)
+		// Message speed is the interval between requests. Include the time
+		// spent waiting for Telegram, even on the initial send.
+		if mode == "message" {
+			nextBeat = firstSend.Add(speedDur)
+		}
 
 		for {
 			select {
@@ -1132,6 +1141,7 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, gateMessage *gotgbot.Mes
 					if markup != nil {
 						opts.ReplyMarkup = *markup
 					}
+					nextBeat = time.Now().Add(speedDur)
 					_, _, editErr = editMessageText(bot, content, opts)
 				} else if gateMessage != nil && (gateMessage.Animation != nil || len(gateMessage.Photo) > 0 || gateMessage.Document != nil) {
 					opts := &gotgbot.EditMessageCaptionOpts{
@@ -1185,15 +1195,17 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, gateMessage *gotgbot.Mes
 				st.markCycle()
 				if mode == "message" {
 					rounds++
-					if rounds >= maxMessageRounds {
+					if rounds >= maxMessageRounds || st.stopAfterCycle.Load() {
 						return
 					}
 				}
 			}
 
-			nextBeat = nextBeat.Add(speedDur)
-			if !nextBeat.After(time.Now()) {
-				nextBeat = time.Now().Add(speedDur)
+			if mode != "message" {
+				nextBeat = nextBeat.Add(speedDur)
+				if !nextBeat.After(time.Now()) {
+					nextBeat = time.Now().Add(speedDur)
+				}
 			}
 		}
 	}()
@@ -1364,6 +1376,8 @@ func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 	// Only a successful direct file link can stop mid-round. Plain /start,
 	// missing subscriptions and Verify callbacks still wait for the first round.
 	if anim != nil && animMode == "message" && (!directDeeplink || len(missing) > 0) {
+		// A slow last edit can leave no timer gap before the next round.
+		anim.stopAfterCycle.Store(true)
 		<-anim.cycleCh
 	}
 	return missing, animPost, anim

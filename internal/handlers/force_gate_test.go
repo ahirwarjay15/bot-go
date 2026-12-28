@@ -185,3 +185,61 @@ func TestIndependentGateAnimations(t *testing.T) {
 		}
 	})
 }
+
+type timedFrameClient struct {
+	gotgbot.BotClient
+	latency time.Duration
+	starts  []time.Time
+}
+
+func (c *timedFrameClient) RequestWithContext(_ context.Context, _ string, method string, _ map[string]any, _ *gotgbot.RequestOpts) (json.RawMessage, error) {
+	c.starts = append(c.starts, time.Now())
+	time.Sleep(c.latency)
+	switch method {
+	case "sendMessage":
+		return json.RawMessage(`{"message_id":42,"chat":{"id":7,"type":"private"}}`), nil
+	case "editMessageText":
+		return json.RawMessage("true"), nil
+	}
+	return nil, fmt.Errorf("unexpected %s", method)
+}
+
+func TestMessageFrameSpacing(t *testing.T) {
+	const interval = 250 * time.Millisecond
+	for _, latency := range []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 400 * time.Millisecond} {
+		t.Run(latency.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &timedFrameClient{latency: latency}
+				bot := &gotgbot.Bot{BotClient: c}
+				cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three", "four"}})
+				anim := startGateAnimation(bot, 7, &gotgbot.Message{}, "", nil, cfg, false)
+				<-anim.doneCh
+				anim.finish()
+				if len(c.starts) != 40 {
+					t.Fatalf("got %d frames, want ten full rounds", len(c.starts))
+				}
+				for i := 1; i < len(c.starts); i++ {
+					if got, want := c.starts[i].Sub(c.starts[i-1]), max(interval, latency); got != want {
+						t.Errorf("frame %d spacing %v, want %v", i+1, got, want)
+						if i >= 3 {
+							break
+						}
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestSlowMessageStopsAfterRequiredRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &timedFrameClient{latency: 400 * time.Millisecond}
+		bot := &gotgbot.Bot{BotClient: c}
+		cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three", "four"}})
+		_, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, nil, nil, cfg, nil, false)
+		anim.finish()
+		if len(c.starts) != 4 {
+			t.Fatalf("got %d frames after completed verification, want one round of four", len(c.starts))
+		}
+	})
+}
