@@ -572,43 +572,66 @@ func skippableBatchCopyError(err error) bool {
 	return false
 }
 
+type deliverySettingsKey struct{}
+
+// Owners bypass gate settings. Move their existing delivery settings read
+// ahead of lookup and reuse the same snapshot when copying.
+func PrepareOwnerDelivery(ctx context.Context, db *mongo.Database) (context.Context, string, error) {
+	cfg, err := loadDeliverySettings(ctx, db, true)
+	if err != nil {
+		return ctx, "", err
+	}
+	text, _ := cfg["animation"]["file_animation_text"].(string)
+	delete(cfg, "animation")
+	return context.WithValue(ctx, deliverySettingsKey{}, cfg), text, nil
+}
+
+func loadDeliverySettings(ctx context.Context, db *mongo.Database, blinkEnabled bool) (map[string]bson.M, error) {
+	settingsByKey := make(map[string]bson.M)
+	filters := bson.A{
+		bson.M{"key": "auto_delete", "enabled": true},
+		bson.M{"key": "after_delete", "enabled": true},
+		bson.M{"key": "custom_buttons"},
+	}
+	if blinkEnabled {
+		filters = append(filters, bson.M{"key": "animation", "file_animation_text": bson.M{"$exists": true, "$ne": ""}})
+	}
+	cur, err := db.Collection("settings").Find(ctx, bson.M{"$or": filters})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var doc bson.M
+		if err := cur.Decode(&doc); err != nil {
+			return nil, err
+		}
+		if k, ok := doc["key"].(string); ok {
+			settingsByKey[k] = doc
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return nil, err
+	}
+
+	return settingsByKey, nil
+}
+
 func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, items []DeliveryItem, deeplink, requestKey string, skipUnavailable bool) (int, int, error) {
 	resume, _ := ctx.Value(resumeContext{}).(*deliveryResume)
 	if len(items) == 0 && resume == nil {
 		return 0, 0, nil
 	}
 
-	settingsByKey := make(map[string]bson.M)
-	blinkEnabled := ctx.Value(deliveryBlinkContextKey{}) != nil
+	settingsByKey, _ := ctx.Value(deliverySettingsKey{}).(map[string]bson.M)
 	if resume != nil {
 		settingsByKey = resume.Settings
-	} else {
-		filters := bson.A{
-			bson.M{"key": "auto_delete", "enabled": true},
-			bson.M{"key": "after_delete", "enabled": true},
-			bson.M{"key": "custom_buttons"},
-		}
-		if blinkEnabled {
-			filters = append(filters, bson.M{"key": "animation", "file_animation_text": bson.M{"$exists": true, "$ne": ""}})
-		}
-		cur, err := db.Collection("settings").Find(ctx, bson.M{"$or": filters})
+	} else if settingsByKey == nil {
+		var err error
+		settingsByKey, err = loadDeliverySettings(ctx, db, false)
 		if err != nil {
 			return 0, 0, err
 		}
-		defer cur.Close(ctx)
-		for cur.Next(ctx) {
-			var doc bson.M
-			if err := cur.Decode(&doc); err != nil {
-				return 0, 0, err
-			}
-			if k, ok := doc["key"].(string); ok {
-				settingsByKey[k] = doc
-			}
-		}
-		if err := cur.Err(); err != nil {
-			return 0, 0, err
-		}
-
 	}
 	auto := settingsByKey["auto_delete"]
 	var taskKey string
@@ -685,7 +708,7 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 	}
 
 	var deliveryErr error
-	blinkPending := blinkEnabled
+	blinkPending := resume == nil
 	var delivered []int64
 	sentCount, failedCount := 0, 0
 	if resume != nil {
@@ -713,8 +736,7 @@ func deliverItems(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, use
 		}
 		if blinkPending {
 			blinkPending = false
-			text, _ := settingsByKey["animation"]["file_animation_text"].(string)
-			sendDeliveryBlink(ctx, bot, userID, text)
+			releaseDeliveryBlink(ctx)
 		}
 		sent, copyErr := bot.CopyMessageWithContext(track(items[index:], false), userID, item.SourceChatID, item.SourceMessageID, opts)
 		if copyErr == nil && (sent == nil || sent.MessageId <= 0) {

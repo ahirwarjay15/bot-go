@@ -3,39 +3,44 @@ package services
 import (
 	"context"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
 type deliveryBlinkContextKey struct{}
 
-// WithDeliveryBlink requests the configured blink only for a public file delivery.
-func WithDeliveryBlink(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deliveryBlinkContextKey{}, true)
+// BeginDeliveryBlink overlaps the transient send with the caller's file lookup.
+// The caller must defer cleanup, including on invalid links and blocked deliveries.
+func BeginDeliveryBlink(ctx context.Context, bot *gotgbot.Bot, userID int64, text string) (context.Context, func()) {
+	if strings.TrimSpace(text) == "" {
+		return ctx, func() {}
+	}
+	blinkCtx := deliveryContent(ctx)
+	ready := make(chan struct{})
+	remove := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		msg, err := bot.SendMessageWithContext(blinkCtx, userID, text, &gotgbot.SendMessageOpts{
+			ParseMode: "HTML", LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
+		})
+		close(ready)
+		if err != nil || msg == nil || msg.MessageId <= 0 {
+			return
+		}
+		<-remove
+		_, _ = bot.DeleteMessageWithContext(blinkCtx, userID, msg.MessageId, nil)
+	}()
+	// Wait only for the send, never for the delete response before copying.
+	release := sync.OnceFunc(func() { <-ready; close(remove) })
+	return context.WithValue(ctx, deliveryBlinkContextKey{}, release), func() { release(); <-done }
 }
 
-// The delivery service calls this immediately before the first copyMessage,
-// after all required settings and task preparation. No DB work occurs between
-// the delete acknowledgement and the first actual file request.
-func sendDeliveryBlink(ctx context.Context, bot *gotgbot.Bot, userID int64, text string) {
-	ctx = deliveryContent(ctx)
-	if strings.TrimSpace(text) == "" {
-		return
+func releaseDeliveryBlink(ctx context.Context) {
+	if release, ok := ctx.Value(deliveryBlinkContextKey{}).(func()); ok {
+		release()
 	}
-	msg, err := bot.SendMessageWithContext(ctx, userID, text, &gotgbot.SendMessageOpts{
-		ParseMode: "HTML", LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
-	})
-	if err != nil || msg == nil || msg.MessageId <= 0 {
-		return
-	}
-	timer := time.NewTimer(10 * time.Millisecond)
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-		timer.Stop()
-	}
-	_, _ = bot.DeleteMessageWithContext(ctx, userID, msg.MessageId, nil)
 }
 
 // IsDeliveryContent separates transient effects and scheduled notices from UI.

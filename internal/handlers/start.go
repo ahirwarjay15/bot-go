@@ -1294,7 +1294,24 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 		return false, false
 	}
 
-	cfg, animCfg, channelConfigs, gateErr := LoadGateSettings(ctx, db.DB)
+	return checkGate(ctx, bot, msg, payload, settings, db, verifyButton, readGate(ctx, db.DB))
+}
+
+type gateSnapshot struct {
+	force, animation bson.M
+	channels         map[string]bson.M
+	err              error
+}
+
+func readGate(ctx context.Context, db *mongo.Database) gateSnapshot {
+	var gate gateSnapshot
+	gate.force, gate.animation, gate.channels, gate.err = LoadGateSettings(ctx, db)
+	return gate
+}
+
+func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool, gate gateSnapshot) (blocked, responded bool) {
+	user := msg.From
+	cfg, animCfg, channelConfigs, gateErr := gate.force, gate.animation, gate.channels, gate.err
 	if gateErr != nil {
 		m, _ := bot.SendMessage(msg.Chat.Id, "Could not verify subscriptions. Please try again.", nil)
 		return true, m != nil
@@ -1424,7 +1441,25 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 
 	if payload != "" {
 		var record bson.M
+		var gate gateSnapshot
+		owner := services.IsOwner(user.Id, settings)
+		deliveryCtx := bg
 		if len(payload) == 22 && database.IsAlphaNumASCII(payload) {
+			var text string
+			if owner {
+				var err error
+				deliveryCtx, text, err = services.PrepareOwnerDelivery(bg, db.DB)
+				if err != nil {
+					_, _ = b.SendMessage(user.Id, "File delivery is temporarily unavailable.", nil)
+					return err
+				}
+			} else {
+				gate = readGate(bg, db.DB)
+				text, _ = gate.animation["file_animation_text"].(string)
+			}
+			var cleanup func()
+			deliveryCtx, cleanup = services.BeginDeliveryBlink(deliveryCtx, b, msg.Chat.Id, text)
+			defer cleanup()
 			var lookupErr error
 			record, lookupErr = repo.GetFile(bg, payload[:7])
 			if lookupErr != nil {
@@ -1440,13 +1475,15 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 			return nil
 		}
-		if blocked, responded := GateOrPrompt(bg, b, msg, payload, settings, db, true); blocked {
-			if !responded {
+		if !owner {
+			if blocked, responded := checkGate(bg, b, msg, payload, settings, db, true, gate); blocked {
+				if !responded {
+					return nil
+				}
+				cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
+				safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 				return nil
 			}
-			cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
-			return nil
 		}
 
 		requestKey := fmt.Sprintf("start:%d:%d", msg.Chat.Id, msg.MessageId)
@@ -1458,7 +1495,7 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		if !claimed {
 			return nil
 		}
-		sent, failed, err := DeliverPayload(services.WithDeliveryBlink(bg), b, db, settings, msg.Chat.Id, payload, record, requestKey)
+		sent, failed, err := DeliverPayload(deliveryCtx, b, db, settings, msg.Chat.Id, payload, record, requestKey)
 		if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 			slog.Error("Delivery checkpoint failed", "err", finishErr)
 		}
@@ -1940,7 +1977,12 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 
 	repo := database.NewFileRepository(db.DB)
 	var record bson.M
+	deliveryCtx := bg
 	if len(payload) == 22 && database.IsAlphaNumASCII(payload) {
+		text, _ := animCfg["file_animation_text"].(string)
+		var cleanup func()
+		deliveryCtx, cleanup = services.BeginDeliveryBlink(bg, b, userID, text)
+		defer cleanup()
 		var lookupErr error
 		record, lookupErr = repo.GetFile(bg, payload[:7])
 		if lookupErr != nil {
@@ -1972,7 +2014,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	if sepAnimID > 0 {
 		safeDeleteMessage(b, userID, sepAnimID)
 	}
-	sent, failed, err := DeliverPayload(services.WithDeliveryBlink(bg), b, db, settings, userID, payload, record, requestKey)
+	sent, failed, err := DeliverPayload(deliveryCtx, b, db, settings, userID, payload, record, requestKey)
 	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 		slog.Error("Delivery checkpoint failed", "err", finishErr)
 	}
