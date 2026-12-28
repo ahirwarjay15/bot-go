@@ -101,15 +101,21 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			}
 			var reads, settings, sends, deletes, copies, notices atomic.Int32
 			monitor := &event.CommandMonitor{Started: func(_ context.Context, e *event.CommandStartedEvent) {
-				if e.CommandName != "find" {
+				if e.CommandName != "find" && e.CommandName != "update" {
 					return
 				}
-				switch e.Command.Lookup("find").StringValue() {
+				switch e.Command.Lookup(e.CommandName).StringValue() {
 				case "users":
+					if e.CommandName != "update" || !e.Command.Lookup("updates", "0", "upsert").Boolean() {
+						t.Error("expected indexed registration upsert")
+					}
 					if tc.gated && tc.name != "plain-start" {
 						arrive()
 					}
 				case "files":
+					if e.CommandName != "find" {
+						return
+					}
 					checkAccess()
 					if reads.Add(1) == 1 {
 						close(lookup)
@@ -121,6 +127,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						}
 					}
 				case "settings":
+					if e.CommandName != "find" {
+						return
+					}
 					settings.Add(1)
 				}
 			}}

@@ -127,7 +127,7 @@ func TestLocalDeliveryAndWorkers(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	}
-	if _, err := db.DB.Collection("users").InsertOne(ctx, bson.M{"id": "15,16,17"}); err != nil {
+	if _, err := db.DB.Collection("users").InsertMany(ctx, []bson.M{{"_id": int64(15)}, {"_id": int64(16)}, {"_id": int64(17)}}); err != nil {
 		t.Fatal(err)
 	}
 	workerCtx, stop := context.WithCancel(t.Context())

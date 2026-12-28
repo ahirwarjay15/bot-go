@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
+
 	"strings"
 	"sync"
 	"time"
@@ -429,7 +429,7 @@ func recoverBroadcasts(ctx context.Context, db *mongo.Database) error {
 }
 
 func loadBroadcastRecipients(ctx context.Context, db *mongo.Database, jobID any) error {
-	cur, err := db.Collection("users").Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"id": 1, "_id": 0}))
+	cur, err := db.Collection("users").Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "_id", Value: 1}}).SetBatchSize(1000))
 	if err != nil {
 		return err
 	}
@@ -445,27 +445,16 @@ func loadBroadcastRecipients(ctx context.Context, db *mongo.Database, jobID any)
 	}
 	count := 0
 	for cur.Next(ctx) {
-		var row struct {
-			IDs string `bson:"id"`
+		uid, ok := cur.Current.Lookup("_id").Int64OK()
+		if !ok || uid <= 0 {
+			return errors.New("invalid broadcast recipient record")
 		}
-		if err := cur.Decode(&row); err != nil {
-			return err
-		}
-		for part := range strings.SplitSeq(row.IDs, ",") {
-			if part == "" {
-				continue
-			}
-			uid, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
-			if err != nil || uid <= 0 {
-				return errors.New("invalid broadcast recipient record")
-			}
-			model := mongo.NewUpdateOneModel().SetFilter(bson.M{"job_id": jobID, "user_id": uid}).SetUpdate(bson.M{"$setOnInsert": bson.M{"status": "pending"}}).SetUpsert(true)
-			batch = append(batch, model)
-			count++
-			if len(batch) == 1000 {
-				if err := flush(); err != nil {
-					return err
-				}
+		model := mongo.NewUpdateOneModel().SetFilter(bson.M{"job_id": jobID, "user_id": uid}).SetUpdate(bson.M{"$setOnInsert": bson.M{"status": "pending"}}).SetUpsert(true)
+		batch = append(batch, model)
+		count++
+		if len(batch) == 1000 {
+			if err := flush(); err != nil {
+				return err
 			}
 		}
 	}

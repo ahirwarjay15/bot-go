@@ -10,6 +10,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
+	"github.com/ahirwarjay15/bot-go/internal/database"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -162,6 +163,10 @@ func RunPollingWithLease(ctx context.Context, updater *ext.Updater, bot *gotgbot
 		}
 		bot.User = *me
 		slog.Info("Telegram bot identity verified", "bot_id", bot.Id)
+	}
+	// Only the active poller may switch user storage, before handlers and workers start.
+	if err := database.PrepareIndexedUsers(leaseCtx, db, LeaseID, owner); err != nil {
+		return fmt.Errorf("prepare indexed users: %w", err)
 	}
 	slog.Info("Preparing Telegram polling; clearing webhook without dropping updates", "bot_id", bot.Id)
 	if _, err := bot.DeleteWebhookWithContext(leaseCtx, &gotgbot.DeleteWebhookOpts{DropPendingUpdates: false}); err != nil {

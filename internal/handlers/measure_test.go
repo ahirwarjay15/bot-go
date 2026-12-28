@@ -80,11 +80,11 @@ func TestLocalMeasure(t *testing.T) {
 		t.Fatal(e)
 	}
 	measure := measureWorkload(t, &mg, &tg)
-	ids := []string{}
+	ids := []bson.M{}
 	for i := 1001; i <= 1100; i++ {
-		ids = append(ids, fmt.Sprint(i))
+		ids = append(ids, bson.M{"_id": int64(i)})
 	}
-	if _, err := db.Collection("users").InsertOne(ctx, bson.M{"id": strings.Join(ids, ",")}); err != nil {
+	if _, err := db.Collection("users").InsertMany(ctx, ids); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 2)
