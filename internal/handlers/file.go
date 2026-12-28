@@ -454,24 +454,36 @@ func handleFileGenerate(b *gotgbot.Bot, q *gotgbot.CallbackQuery, settings *conf
 
 	store.Clear(chatID, userID)
 
+	refs := make([]trackedPromptRef, 0, len(collected)+2)
 	for _, it := range collected {
-		safeDeleteMessage(b, it.OriginalChatID, it.OriginalMessageID)
+		refs = append(refs, trackedPromptRef{ChatID: it.OriginalChatID, MessageID: it.OriginalMessageID})
 	}
-	pChat, ok := database.ToInt64(data["prompt_chat_id"])
-	if !ok || pChat == 0 {
-		pChat = chatID
-	}
-	if pMid, ok := database.ToInt64(data["prompt_message_id"]); ok {
-		safeDeleteMessage(b, pChat, pMid)
-	}
-	panChat, ok := database.ToInt64(data["panel_chat_id"])
-	if !ok || panChat == 0 {
-		panChat = chatID
-	}
-	if panMid, ok := database.ToInt64(data["panel_message_id"]); ok && panMid != progressMsg.MessageId {
-		safeDeleteMessage(b, panChat, panMid)
-	}
+	cleanupLinkInputs(bg, b, userID, chatID, progressMsg.MessageId, refs, data, "prompt", "panel")
 	return nil
+}
+
+// Only confirmed link deliveries may clean up the owner's private inputs.
+// Source channel IDs and the message containing the result are never targets.
+func cleanupLinkInputs(ctx context.Context, b *gotgbot.Bot, owner, chat, keep int64, refs []trackedPromptRef, data map[string]any, extras ...string) {
+	if owner <= 0 || chat != owner {
+		return
+	}
+	ids := make([]int64, 0, len(refs)+len(extras))
+	for _, ref := range refs {
+		if ref.ChatID == owner && ref.MessageID > 0 && ref.MessageID != keep {
+			ids = append(ids, ref.MessageID)
+		}
+	}
+	for _, key := range extras {
+		cid, _ := database.ToInt64(data[key+"_chat_id"])
+		mid, _ := database.ToInt64(data[key+"_message_id"])
+		if (cid == 0 || cid == owner) && mid > 0 && mid != keep {
+			ids = append(ids, mid)
+		}
+	}
+	if err := services.DeleteScheduledMessages(ctx, b, owner, ids); err != nil {
+		slog.Warn("Link input cleanup failed", "err", err)
+	}
 }
 
 func HandleFileMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, store *fsm.MemoryStorage) bool {
@@ -519,14 +531,6 @@ func HandleFileMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			_, _ = b.SendMessage(msg.Chat.Id, "Something went wrong while processing this message. Your collection is still open; try again or use /cancel.", nil)
 		}
 		return true
-	}
-
-	pChat, ok := database.ToInt64(data["prompt_chat_id"])
-	if !ok || pChat == 0 {
-		pChat = msg.Chat.Id
-	}
-	if pMid, ok := database.ToInt64(data["prompt_message_id"]); ok {
-		safeDeleteMessage(b, pChat, pMid)
 	}
 	return true
 }

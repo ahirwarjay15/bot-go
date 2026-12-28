@@ -57,14 +57,18 @@ func touchBatchSession(b *gotgbot.Bot, msg *gotgbot.Message, store *fsm.MemorySt
 
 func botCanAccessChannel(ctx context.Context, b *gotgbot.Bot, chatID int64) bool {
 	chat, err := b.GetChatWithContext(ctx, chatID, nil)
-	if err != nil || chat == nil || chat.Type != "channel" {
+	return err == nil && botHasChannelAccess(ctx, b, chat)
+}
+
+func botHasChannelAccess(ctx context.Context, b *gotgbot.Bot, chat *gotgbot.ChatFullInfo) bool {
+	if chat == nil || chat.Type != "channel" {
 		return false
 	}
 	me, err := services.GetBotIdentity(b)
 	if err != nil || me == nil {
 		return false
 	}
-	cm, err := b.GetChatMemberWithContext(ctx, chatID, me.Id, nil)
+	cm, err := b.GetChatMemberWithContext(ctx, chat.Id, me.Id, nil)
 	if err != nil {
 		return false
 	}
@@ -108,10 +112,10 @@ func parseBatchMessageRef(ctx context.Context, b *gotgbot.Bot, msg *gotgbot.Mess
 			return 0, 0, false
 		}
 		mid, err := strconv.ParseInt(parts[1], 10, 64)
-		if err != nil {
+		if err != nil || !botHasChannelAccess(ctx, b, chat) {
 			return 0, 0, false
 		}
-		channelID, messageID = chat.Id, mid
+		return chat.Id, mid, true
 	} else {
 		return 0, 0, false
 	}

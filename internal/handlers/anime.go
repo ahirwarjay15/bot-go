@@ -537,7 +537,6 @@ func runAnimeGeneration(bg context.Context, b *gotgbot.Bot, userID int64, settin
 			return
 		}
 
-		safeDeleteMessage(b, item.OriginalChatID, item.OriginalMessageID)
 		index++
 		store.UpdateData(userID, userID, map[string]any{"generation_index": index})
 		if progressID > 0 && (index%10 == 0 || index == len(collected)) {
@@ -561,9 +560,11 @@ func runAnimeGeneration(bg context.Context, b *gotgbot.Bot, userID int64, settin
 			MessageId: progressID,
 		})
 	}
-	if pMid, ok := database.ToInt64(data["prompt_message_id"]); ok {
-		safeDeleteMessage(b, dmChatID, pMid)
+	refs := make([]trackedPromptRef, 0, len(collected))
+	for _, item := range collected {
+		refs = append(refs, trackedPromptRef{ChatID: item.OriginalChatID, MessageID: item.OriginalMessageID})
 	}
+	cleanupLinkInputs(bg, b, userID, dmChatID, progressID, refs, data, "prompt")
 }
 
 func shouldReceiveAnimeMessage(msg *gotgbot.Message, state string, sessionChatID int64) bool {
@@ -641,13 +642,5 @@ func HandleAnimeMessageInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.
 	collected = append(collected, item)
 	store.UpdateData(userID, userID, map[string]any{"collected": collected})
 	scheduleAnimePanel(b, userID, store)
-
-	pChat, ok := database.ToInt64(data["prompt_chat_id"])
-	if !ok || pChat == 0 {
-		pChat = msg.Chat.Id
-	}
-	if pMid, ok := database.ToInt64(data["prompt_message_id"]); ok {
-		safeDeleteMessage(b, pChat, pMid)
-	}
 	return true
 }

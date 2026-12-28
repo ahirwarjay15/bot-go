@@ -90,13 +90,11 @@ func chatReference(raw string) string {
 	return strconv.FormatInt(id, 10)
 }
 
-// ChatShared filters are client-side. Verify actual rights for every input path.
-func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*gotgbot.ChatFullInfo, error) {
-	invalid := errors.New(pickerHelp)
+func selectedChatReference(msg *gotgbot.Message, channel, group int64) string {
 	var ref string
 	if shared := msg.ChatShared; shared != nil {
 		if shared.RequestId != channel && shared.RequestId != group {
-			return nil, invalid
+			return ""
 		}
 		ref = strconv.FormatInt(shared.ChatId, 10)
 	} else if msg.ForwardOrigin != nil {
@@ -107,11 +105,18 @@ func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*
 		case origin.Type == "chat" && origin.SenderChat != nil:
 			ref = strconv.FormatInt(origin.SenderChat.Id, 10)
 		default:
-			return nil, invalid
+			return ""
 		}
 	} else {
 		ref = chatReference(msg.Text)
 	}
+	return ref
+}
+
+// ChatShared filters are client-side. Verify actual rights for every input path.
+func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*gotgbot.ChatFullInfo, error) {
+	invalid := errors.New(pickerHelp)
+	ref := selectedChatReference(msg, channel, group)
 	if ref == "" {
 		return nil, invalid
 	}

@@ -7,9 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -357,42 +355,10 @@ func ForceJoinModeForChat(username string) string {
 	return "join_request"
 }
 
-func SaveForceJoinChannelLabel(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, channel, label string) {
-	values := bson.M{
-		"key":         "force_join_channel",
-		"channel":     channel,
-		"button_text": label,
-	}
-	if chat, err := services.GetChatByRef(ctx, bot, channel); err == nil && chat != nil {
-		title := chat.Title
-		if title == "" {
-			title = strconv.FormatInt(chat.Id, 10)
-		}
-		values["channel_title"] = title
-		values["chat_type"] = chat.Type
-		values["mode"] = ForceJoinModeForChat(chat.Username)
-		values["metadata_cached_at"] = time.Now().UTC()
-		if chat.Username != "" {
-			values["button_url"] = "https://t.me/" + chat.Username
-		} else if inv, invErr := bot.CreateChatInviteLinkWithContext(ctx, chat.Id, &gotgbot.CreateChatInviteLinkOpts{
-			CreatesJoinRequest: true,
-		}); invErr == nil && inv != nil {
-			values["button_url"] = inv.InviteLink
-		}
-	}
-	res, _ := db.Collection("settings").UpdateOne(
-		ctx,
-		bson.M{"key": "force_join_channel", "channel": channel},
-		bson.M{"$set": values},
-	)
-	if res == nil || res.MatchedCount == 0 {
-		_, _ = db.Collection("settings").UpdateOne(
-			ctx,
-			bson.M{"key": "force_join_channel", "channel": channel},
-			bson.M{"$set": values},
-			options.UpdateOne().SetUpsert(true),
-		)
-	}
+func SaveForceJoinChannelLabel(ctx context.Context, db *mongo.Database, channel, label string) error {
+	_, err := db.Collection("settings").UpdateOne(ctx, bson.M{"key": "force_join_channel", "channel": channel},
+		bson.M{"$set": bson.M{"button_text": label}}, options.UpdateOne().SetUpsert(true))
+	return err
 }
 
 func PatchSetting(ctx context.Context, db *mongo.Database, key string, values, defaults bson.M) error {
@@ -695,12 +661,10 @@ func RefreshSettingsPanel(b *gotgbot.Bot, chatID, messageID int64, text string, 
 	return 0
 }
 
-func RefreshAnimationPanel(ctx context.Context, b *gotgbot.Bot, chatID, messageID int64, db *mongo.Database) int64 {
+func refreshAnimationPanel(b *gotgbot.Bot, chatID, messageID int64, cfg bson.M) int64 {
 	if chatID == 0 || messageID <= 0 {
 		return 0
 	}
-	var cfg bson.M
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "animation"}).Decode(&cfg)
 	text, markup := BuildAnimationPage(cfg)
 	return RefreshSettingsPanel(b, chatID, messageID, text, markup)
 }

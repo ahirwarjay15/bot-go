@@ -158,29 +158,30 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		if title == "" {
 			title = strconv.FormatInt(pChatID, 10)
 		}
-		if _, err := db.DB.Collection("settings").UpdateOne(
+		var chCfg bson.M
+		if err := db.DB.Collection("settings").FindOneAndUpdate(
 			bg,
 			bson.M{"key": "force_join_channel", "channel": channelID},
 			bson.M{"$set": bson.M{
 				"key":                "force_join_channel",
 				"channel":            channelID,
 				"button_url":         nil,
+				"chat_id":            pChatID,
+				"is_private":         true,
 				"channel_title":      title,
 				"chat_type":          p["pending_forcejoin_chat_type"],
 				"mode":               mode,
 				"metadata_cached_at": time.Now().UTC(),
 			}},
-			options.UpdateOne().SetUpsert(true),
-		); err != nil {
+			options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
+		).Decode(&chCfg); err != nil {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 			return err
 		}
-		var chCfg bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "force_join_channel", "channel": channelID}).Decode(&chCfg)
-		if chCfg == nil {
-			chCfg = bson.M{}
+		if !EnsureForceJoinLink(bg, b, db.DB, channelID, chCfg) {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not prepare this invite. Please try again.", ShowAlert: true})
+			return nil
 		}
-		EnsureForceJoinLink(bg, b, db.DB, channelID, chCfg)
 		RemoveTemporaryPrompts(b, p)
 		store.Clear(chatID, userID)
 		if panChat, ok1 := database.ToInt64(p["pending_forcejoin_panel_chat_id"]); ok1 && panChat != 0 {
@@ -210,27 +211,20 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		TrackedAnswer(b, store, chatID, userID, pickerOpening, "HTML", forceJoinChatPickerKeyboard())
 
 	case strings.HasPrefix(action, "forcejoin_channel:"):
-		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		_, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
+		if loadErr != nil {
+			return loadErr
+		}
 		idx, err := strconv.Atoi(strings.SplitN(action, ":", 2)[1])
 		if err == nil && idx >= 0 && idx < len(channels) {
 			ch := channels[idx]
-			var cfg bson.M
-			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "force_join_channel", "channel": ch}).Decode(&cfg)
+			cfg := saved[ch]
 			chTitle, _ := cfg["channel_title"].(string)
 			if chTitle == "" {
 				chTitle = strings.TrimLeft(ch, "@")
 			}
 			chatType, _ := cfg["chat_type"].(string)
-			isPrivate := !strings.HasPrefix(ch, "@")
-			if chatObj, gErr := services.GetChatByRef(bg, b, ch); gErr == nil && chatObj != nil {
-				if chatObj.Title != "" {
-					chTitle = chatObj.Title
-				}
-				if chatObj.Type != "" {
-					chatType = chatObj.Type
-				}
-				isPrivate = chatObj.Username == ""
-			}
+			isPrivate, _ := forceJoinPrivacy(ch, cfg)
 			mode, _ := cfg["mode"].(string)
 			if mode == "" {
 				mode = "normal"
@@ -776,14 +770,17 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		RenderAuto(bg, b, q, db.DB)
 
 	case action == "auto_toggle":
-		var cfg bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
+		cfg, after, err := loadDeleteSettings(bg, db.DB)
+		if err != nil {
+			return err
+		}
 		cur, _ := cfg["enabled"].(bool)
-		if err := setAutoDeleteEnabled(bg, db.DB, !cur); err != nil {
+		if err := applyAutoDeleteEnabled(bg, db.DB, !cur, after); err != nil {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 			return err
 		}
-		RenderAuto(bg, b, q, db.DB)
+		cfg["enabled"] = !cur
+		renderAutoConfig(b, q, cfg)
 
 	case action == "auto_time":
 		RenderAutoTime(bg, b, q, db.DB)
@@ -803,7 +800,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 			return err
 		}
-		RenderAutoTime(bg, b, q, db.DB)
+		renderAutoMinutes(b, q, nextVal)
 
 	case action == "auto_message":
 		RenderAutoMessage(b, q)
@@ -821,7 +818,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 				return err
 			}
-			RenderAutoButtons(bg, b, q, db.DB)
+			cfg[key] = false
+			renderAutoButtonsConfig(b, q, cfg)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
 			patch := map[string]any{"field": fmt.Sprintf("auto_button_%s_text", idx), "button_index": idx, "panel_kind": "auto"}
@@ -850,16 +848,13 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		return nil
 
 	case action == "auto_message_default":
-		if err := PatchSetting(bg, db.DB, "auto_delete", bson.M{"notice": DefaultSettingsNotice}, bson.M{"enabled": false, "minutes": 5}); err != nil {
-			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-			return err
-		}
-		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "auto_delete"}, bson.M{"$unset": bson.M{"notice_entities": ""}}); err != nil {
-			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-			return err
-		}
 		var cfg bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&cfg)
+		if err := db.DB.Collection("settings").FindOneAndUpdate(bg, bson.M{"key": "auto_delete", "channel": bson.M{"$exists": false}}, bson.M{
+			"$set": bson.M{"notice": DefaultSettingsNotice}, "$unset": bson.M{"notice_entities": ""}, "$setOnInsert": bson.M{"enabled": false, "minutes": 5},
+		}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&cfg); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+			return err
+		}
 		defText, _, _ := services.FormatNotice(nil, getAutoDeleteMinutesInt(cfg), DefaultSettingsNotice)
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
 			Text:      "✅ Default successfully set!\n\n" + truncateRunes(PlainPreview(defText), 145),
@@ -872,18 +867,23 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		RenderAfter(bg, b, q, db.DB)
 
 	case action == "after_toggle":
-		var cfg bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete"}).Decode(&cfg)
+		auto, cfg, err := loadDeleteSettings(bg, db.DB)
+		if err != nil {
+			return err
+		}
 		cur, _ := cfg["enabled"].(bool)
-		if err := setAfterDeleteEnabled(bg, db.DB, !cur); err != nil {
+		if err := applyAfterDeleteEnabled(bg, db.DB, !cur, auto, cfg); err != nil {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Enable Auto Delete first, or try again if the setting could not be saved.", ShowAlert: true})
 			return nil
 		}
-		RenderAfter(bg, b, q, db.DB)
+		cfg["enabled"] = !cur
+		renderAfterConfig(b, q, auto, cfg)
 
 	case action == "after_callback_toggle":
-		var cfg bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete", "channel": bson.M{"$exists": false}}).Decode(&cfg)
+		auto, cfg, err := loadDeleteSettings(bg, db.DB)
+		if err != nil {
+			return err
+		}
 		if en, _ := cfg["callback_button_enabled"].(bool); en {
 			if _, err := db.DB.Collection("settings").UpdateOne(
 				bg,
@@ -893,7 +893,9 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 				return err
 			}
-			RenderAfter(bg, b, q, db.DB)
+			cfg["callback_button_enabled"] = false
+			delete(cfg, "callback_button_text")
+			renderAfterConfig(b, q, auto, cfg)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
 			patch := map[string]any{"field": "after_callback_button_text"}
@@ -1116,7 +1118,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 				return err
 			}
-			RenderAnimation(bg, b, q, db.DB)
+			delete(cfg, "file_animation_text")
+			renderAnimationConfig(b, q, cfg)
 		} else {
 			store.SetState(chatID, userID, StateSettingWaiting)
 			patch := map[string]any{"field": "file_animation_text"}
@@ -1160,7 +1163,10 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 			return err
 		}
-		RenderAnimation(bg, b, q, db.DB)
+		cfg["mode"] = nextMode
+		cfg["enabled"] = nextMode != "disabled"
+		delete(cfg, "prefix")
+		renderAnimationConfig(b, q, cfg)
 
 	case action == "animation_speed":
 		var raw bson.M
@@ -1173,7 +1179,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
 			return err
 		}
-		RenderAnimation(bg, b, q, db.DB)
+		cfg["speed"] = nextSpeed
+		renderAnimationConfig(b, q, cfg)
 
 	case action == "shortener":
 		RenderShortener(bg, b, q, db.DB)

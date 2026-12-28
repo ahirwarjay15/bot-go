@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -60,34 +61,38 @@ func RenderSettingsHome(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
 	EditSettingsPage(b, q, settingsHomeText(me), settingsHomeKB())
 }
 
-func BuildForceJoinPage(ctx context.Context, db *mongo.Database, settings *config.Settings) (string, *gotgbot.InlineKeyboardMarkup) {
-	var cfg bson.M
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "force_join"}).Decode(&cfg)
-	if cfg == nil {
-		cfg = bson.M{}
+func loadForceJoinSettings(ctx context.Context, db *mongo.Database, settings *config.Settings) (bson.M, []string, map[string]bson.M, error) {
+	cfg := bson.M{}
+	saved := make(map[string]bson.M)
+	cur, err := db.Collection("settings").Find(ctx, bson.M{"key": bson.M{"$in": bson.A{"force_join", "force_join_channel"}}})
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	channels, _ := EffectiveForceJoinChannels(ctx, db, settings, cfg)
-	limitCh := channels
-	if len(limitCh) > 10 {
-		limitCh = limitCh[:10]
-	}
-
-	channelMap := make(map[string]bson.M)
-	if len(limitCh) > 0 {
-		if cur, err := db.Collection("settings").Find(ctx, bson.M{
-			"key":     "force_join_channel",
-			"channel": bson.M{"$in": limitCh},
-		}, options.Find().SetLimit(10)); err == nil {
-			defer cur.Close(ctx)
-			for cur.Next(ctx) {
-				var doc bson.M
-				if cur.Decode(&doc) == nil && doc["channel"] != nil {
-					channelMap[fmt.Sprint(doc["channel"])] = doc
-				}
-			}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var doc bson.M
+		if err := cur.Decode(&doc); err != nil {
+			return nil, nil, nil, err
+		}
+		if doc["key"] == "force_join" {
+			cfg = doc
+		} else if doc["channel"] != nil {
+			saved[fmt.Sprint(doc["channel"])] = doc
 		}
 	}
+	if err := cur.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	channels, err := EffectiveForceJoinChannels(ctx, db, settings, cfg)
+	return cfg, channels, saved, err
+}
 
+func BuildForceJoinPage(ctx context.Context, db *mongo.Database, settings *config.Settings) (string, *gotgbot.InlineKeyboardMarkup) {
+	cfg, channels, channelMap, err := loadForceJoinSettings(ctx, db, settings)
+	if err != nil {
+		return "FORCE SUB\n\nUnable to load required chats. Please reopen this page.", SettingsKB([][]kbButton{{{"❮❮ BACK", "settings:home"}}})
+	}
+	limitCh := channels[:min(10, len(channels))]
 	var chButtons []kbButton
 	for i, ch := range limitCh {
 		chCfg := channelMap[ch]
@@ -345,22 +350,15 @@ func BuildAnimationPage(cfg bson.M) (string, *gotgbot.InlineKeyboardMarkup) {
 
 func RenderAnimation(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
 	var raw bson.M
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "animation"}).Decode(&raw)
+	if err := db.Collection("settings").FindOne(ctx, bson.M{"key": "animation"}).Decode(&raw); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return
+	}
 	cfg := NormalizeAnimationConfig(raw)
-	_, _ = db.Collection("settings").UpdateOne(
-		ctx,
-		bson.M{"key": "animation"},
-		bson.M{
-			"$set": bson.M{
-				"frames":  cfg["frames"],
-				"speed":   cfg["speed"],
-				"mode":    cfg["mode"],
-				"enabled": cfg["enabled"],
-			},
-			"$unset": bson.M{"prefix": "", "prefix_enabled": "", "frames_enabled": ""},
-		},
-		options.UpdateOne().SetUpsert(true),
-	)
+	persistNormalizedAnimIfNeeded(ctx, db, raw, cfg)
+	renderAnimationConfig(b, q, cfg)
+}
+
+func renderAnimationConfig(b *gotgbot.Bot, q *gotgbot.CallbackQuery, cfg bson.M) {
 	text, markup := BuildAnimationPage(cfg)
 	EditSettingsPage(b, q, text, markup)
 }
@@ -378,6 +376,10 @@ func getAutoDeleteMinutesInt(cfg bson.M) int {
 func RenderAuto(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
 	var cfg bson.M
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "auto_delete"}).Decode(&cfg)
+	renderAutoConfig(b, q, cfg)
+}
+
+func renderAutoConfig(b *gotgbot.Bot, q *gotgbot.CallbackQuery, cfg bson.M) {
 	minutes := getAutoDeleteMinutesInt(cfg)
 	enabled, _ := cfg["enabled"].(bool)
 	status := "DISABLED ❌"
@@ -399,7 +401,11 @@ func RenderAuto(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, d
 func RenderAutoTime(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
 	var cfg bson.M
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "auto_delete"}).Decode(&cfg)
-	label := TimeLabel(getAutoDeleteMinutesInt(cfg))
+	renderAutoMinutes(b, q, getAutoDeleteMinutesInt(cfg))
+}
+
+func renderAutoMinutes(b *gotgbot.Bot, q *gotgbot.CallbackQuery, minutes int) {
+	label := TimeLabel(minutes)
 	EditSettingsPage(b, q,
 		fmt.Sprintf("AUTO DELETE TIME\nCurrent time: %s\nTap below to change the auto-delete time.", label),
 		SettingsKB([][]kbButton{
@@ -423,6 +429,10 @@ func RenderAutoMessage(b *gotgbot.Bot, q *gotgbot.CallbackQuery) {
 func RenderAutoButtons(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
 	var cfg bson.M
 	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "auto_delete"}).Decode(&cfg)
+	renderAutoButtonsConfig(b, q, cfg)
+}
+
+func renderAutoButtonsConfig(b *gotgbot.Bot, q *gotgbot.CallbackQuery, cfg bson.M) {
 	s1 := "OFF ❌"
 	if en, _ := cfg["button1_enabled"].(bool); en {
 		s1 = "ON ✅"
@@ -464,9 +474,15 @@ func BuildAfterPage(auto, after bson.M) (string, *gotgbot.InlineKeyboardMarkup) 
 }
 
 func RenderAfter(ctx context.Context, b *gotgbot.Bot, q *gotgbot.CallbackQuery, db *mongo.Database) {
-	var auto, after bson.M
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "auto_delete"}).Decode(&auto)
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "after_delete"}).Decode(&after)
+	auto, after, err := loadDeleteSettings(ctx, db)
+	if err != nil {
+		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not load settings.", ShowAlert: true})
+		return
+	}
+	renderAfterConfig(b, q, auto, after)
+}
+
+func renderAfterConfig(b *gotgbot.Bot, q *gotgbot.CallbackQuery, auto, after bson.M) {
 	text, markup := BuildAfterPage(auto, after)
 	EditSettingsPage(b, q, text, markup)
 }
@@ -717,9 +733,6 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 	}
 	me, _ := services.GetBotIdentity(b)
 
-	var previous bson.M
-	hasPrev := db.DB.Collection("settings").FindOne(bg, bson.M{"key": "settings_panel", "owner_id": msg.From.Id, "chat_id": msg.Chat.Id}).Decode(&previous) == nil
-
 	panel, err := b.SendMessage(msg.Chat.Id,
 		settingsHomeText(me),
 		&gotgbot.SendMessageOpts{
@@ -731,7 +744,9 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 	if err != nil || panel == nil {
 		return nil
 	}
-	_, err = db.DB.Collection("settings").UpdateOne(
+	// Swap only after Telegram confirms the new panel. The pre-image identifies the old one.
+	var previous bson.M
+	err = db.DB.Collection("settings").FindOneAndUpdate(
 		bg,
 		bson.M{"key": "settings_panel", "owner_id": msg.From.Id, "chat_id": msg.Chat.Id},
 		bson.M{"$set": bson.M{
@@ -742,17 +757,17 @@ func HandleSettingsCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Se
 			"message_id": panel.MessageId,
 			"updated_at": time.Now().UTC(),
 		}},
-		options.UpdateOne().SetUpsert(true),
-	)
-	if err != nil {
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.Before),
+	).Decode(&previous)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return err
 	}
-	if hasPrev {
+	if err == nil {
 		prevChat, ok1 := database.ToInt64(previous["chat_id"])
 		if !ok1 || prevChat == 0 {
 			prevChat = msg.Chat.Id
 		}
-		if prevMid, ok2 := database.ToInt64(previous["message_id"]); ok2 && prevMid > 0 {
+		if prevMid, ok2 := database.ToInt64(previous["message_id"]); ok2 && prevMid > 0 && prevMid != panel.MessageId {
 			safeDeleteMessage(b, prevChat, prevMid)
 		}
 	}

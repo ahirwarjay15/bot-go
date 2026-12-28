@@ -226,6 +226,19 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 
+		_, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
+		if loadErr != nil {
+			TrackedAnswer(b, store, chatID, userID, "I could not load required chats. Please try again.", "", nil)
+			return true
+		}
+		ref := selectedChatReference(msg, 5102, 5101)
+		for _, ch := range channels {
+			url, _ := saved[ch]["button_url"].(string)
+			if strings.EqualFold(ch, ref) || (strings.HasPrefix(ref, "@") && strings.EqualFold(url, "https://t.me/"+ref[1:])) {
+				TrackedAnswer(b, store, chatID, userID, "That Force Sub chat is already configured.", "", nil)
+				return true
+			}
+		}
 		chat, err := selectedChat(b, msg, 5102, 5101)
 		if err != nil {
 			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
@@ -260,11 +273,6 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			"pending_chat_username": chat.Username,
 		})
 		curData := store.GetData(chatID, userID)
-		channels, loadErr := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
-		if loadErr != nil {
-			TrackedAnswer(b, store, chatID, userID, "I could not load required chats. Please try again.", "", nil)
-			return true
-		}
 		channelID := strconv.FormatInt(chat.Id, 10)
 		for _, ch := range channels {
 			if ch == channelID || (chat.Username != "" && ch == "@"+chat.Username) {
@@ -319,6 +327,8 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 				"key":                "force_join_channel",
 				"channel":            channelID,
 				"button_url":         "https://t.me/" + chat.Username,
+				"chat_id":            chat.Id,
+				"is_private":         false,
 				"channel_title":      title,
 				"chat_type":          chat.Type,
 				"mode":               "normal",
@@ -405,12 +415,13 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		}
 		pChat, _ := database.ToInt64(data["animation_panel_chat_id"])
 		pMid, _ := database.ToInt64(data["animation_panel_message_id"])
-		if _, err := db.DB.Collection("settings").UpdateOne(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"file_animation_text": FormattedInputText(msg, value)}}, options.UpdateOne().SetUpsert(true)); err != nil {
+		var saved bson.M
+		if err := db.DB.Collection("settings").FindOneAndUpdate(bg, bson.M{"key": "animation"}, bson.M{"$set": bson.M{"file_animation_text": FormattedInputText(msg, value)}}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&saved); err != nil {
 			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 			return true
 		}
 		ClearStatePreservingPrompts(store, chatID, userID)
-		RefreshAnimationPanel(bg, b, pChat, pMid, db.DB)
+		refreshAnimationPanel(b, pChat, pMid, saved)
 		TrackedAnswer(b, store, chatID, userID, "✨ Blink text saved and enabled.", "", nil)
 		return true
 	}
@@ -426,7 +437,8 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			var raw bson.M
 			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&raw)
 			animCfg := NormalizeAnimationConfig(raw)
-			if _, err := db.DB.Collection("settings").UpdateOne(
+			var savedRaw bson.M
+			if err := db.DB.Collection("settings").FindOneAndUpdate(
 				bg,
 				bson.M{"key": "animation"},
 				bson.M{
@@ -439,13 +451,12 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 					},
 					"$unset": bson.M{"prefix": "", "prefix_enabled": "", "frames_enabled": ""},
 				},
-				options.UpdateOne().SetUpsert(true),
-			); err != nil {
+				options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
+			).Decode(&savedRaw); err != nil {
 				_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
 				return true
 			}
-			var savedRaw bson.M
-			_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "animation"}).Decode(&savedRaw)
+
 			savedCfg := NormalizeAnimationConfig(savedRaw)
 			savedFrames, _ := savedCfg["frames"].([]string)
 			if !slices.Equal(savedFrames, frames) {
@@ -455,7 +466,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			pChat, _ := database.ToInt64(data["animation_panel_chat_id"])
 			pMid, _ := database.ToInt64(data["animation_panel_message_id"])
 			ClearStatePreservingPrompts(store, chatID, userID)
-			RefreshAnimationPanel(bg, b, pChat, pMid, db.DB)
+			refreshAnimationPanel(b, pChat, pMid, savedCfg)
 			TrackedAnswer(b, store, chatID, userID, fmt.Sprintf("✨ Saved %d animation frames.", len(frames)), "", nil)
 			return true
 		}
@@ -550,7 +561,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			ClearStatePreservingPrompts(store, chatID, userID)
 			return true
 		}
-		SaveForceJoinChannelLabel(bg, b, db.DB, ch, value)
+		if err := SaveForceJoinChannelLabel(bg, db.DB, ch, value); err != nil {
+			TrackedAnswer(b, store, chatID, userID, "Could not save settings. Please try again.", "", nil)
+			return true
+		}
 		ClearStatePreservingPrompts(store, chatID, userID)
 		TrackedAnswer(b, store, chatID, userID, fmt.Sprintf("✨ Successfully updated button text for %s force-sub button.", ch), "", nil)
 		return true
@@ -902,9 +916,11 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		pChat, _ := database.ToInt64(data["panel_chat_id"])
 		pMid, _ := database.ToInt64(data["panel_message_id"])
 		ClearStatePreservingPrompts(store, chatID, userID)
-		var auto, after bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&auto)
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete"}).Decode(&after)
+		auto, after, err := loadDeleteSettings(bg, db.DB)
+		if err != nil {
+			TrackedAnswer(b, store, chatID, userID, "Saved, but the panel could not refresh. Reopen settings.", "", nil)
+			return true
+		}
 		pt, pm := BuildAfterPage(auto, after)
 		RefreshSettingsPanel(b, pChat, pMid, pt, pm)
 		TrackedAnswer(b, store, chatID, userID, successTxt, "", nil)
@@ -925,9 +941,11 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		pChat, _ := database.ToInt64(data["panel_chat_id"])
 		pMid, _ := database.ToInt64(data["panel_message_id"])
 		ClearStatePreservingPrompts(store, chatID, userID)
-		var auto, after bson.M
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "auto_delete"}).Decode(&auto)
-		_ = db.DB.Collection("settings").FindOne(bg, bson.M{"key": "after_delete"}).Decode(&after)
+		auto, after, err := loadDeleteSettings(bg, db.DB)
+		if err != nil {
+			TrackedAnswer(b, store, chatID, userID, "Saved, but the panel could not refresh. Reopen settings.", "", nil)
+			return true
+		}
 		pt, pm := BuildAfterPage(auto, after)
 		RefreshSettingsPanel(b, pChat, pMid, pt, pm)
 		TrackedAnswer(b, store, chatID, userID, "✨ After Delete callback button saved successfully.", "", nil)

@@ -689,13 +689,10 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 				if finalized.ModifiedCount != 1 {
 					break
 				}
-				counts := make(map[string]int64, 5)
-				for _, st := range []string{"sent", "failed", "blocked", "unknown", "skipped_banned"} {
-					c, err := db.Collection("broadcast_recipients").CountDocuments(ctx, bson.M{"job_id": jobID, "status": st})
-					if err != nil {
-						return err
-					}
-					counts[st] = c
+				pin, _ := job["pin_after_send"].(bool)
+				counts, failures, err := broadcastReportCounts(ctx, db, jobID, pin)
+				if err != nil {
+					return err
 				}
 				previous := make(map[string]int64)
 				if raw, ok := database.AsMap(job["previous_counts"]); ok {
@@ -707,11 +704,7 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 				}
 				combined := mergeBroadcastCounts(previous, counts)
 				report := FormatBroadcastReport(combined)
-				if pin, _ := job["pin_after_send"].(bool); pin {
-					failures, err := db.Collection("broadcast_recipients").CountDocuments(ctx, bson.M{"job_id": jobID, "pin_status": bson.M{"$in": bson.A{"failed", "unconfirmed"}}})
-					if err != nil {
-						return err
-					}
+				if pin {
 					report += fmt.Sprintf("\n<i>Pins failed or unconfirmed: %d</i>", failures)
 				}
 				var reportErr error
@@ -788,4 +781,37 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			}
 		}
 	}
+}
+
+// Compute all terminal outcomes for this job in one bounded aggregation.
+func broadcastReportCounts(ctx context.Context, db *mongo.Database, jobID any, pin bool) (map[string]int64, int64, error) {
+	group := bson.M{"_id": nil}
+	sumIf := func(expr bson.M) bson.M { return bson.M{"$sum": bson.M{"$cond": bson.A{expr, 1, 0}}} }
+	counts := map[string]int64{"sent": 0, "failed": 0, "blocked": 0, "unknown": 0, "skipped_banned": 0}
+	for status := range counts {
+		group[status] = sumIf(bson.M{"$eq": bson.A{"$status", status}})
+	}
+	if pin {
+		group["pin_errors"] = sumIf(bson.M{"$in": bson.A{"$pin_status", bson.A{"failed", "unconfirmed"}}})
+	}
+	cur, err := db.Collection("broadcast_recipients").Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"job_id": jobID}}},
+		{{Key: "$group", Value: group}},
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer cur.Close(ctx)
+	if !cur.Next(ctx) {
+		return counts, 0, cur.Err()
+	}
+	var row bson.M
+	if err := cur.Decode(&row); err != nil {
+		return nil, 0, err
+	}
+	for status := range counts {
+		counts[status], _ = database.ToInt64(row[status])
+	}
+	failures, _ := database.ToInt64(row["pin_errors"])
+	return counts, failures, nil
 }

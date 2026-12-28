@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,26 +16,64 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-func preserveAfterDeleteTasks(ctx context.Context, db *mongo.Database) error {
-	var cfg bson.M
-	err := db.Collection("settings").FindOne(ctx, bson.M{"key": "after_delete"}).Decode(&cfg)
-	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) { return err }
+func loadDeleteSettings(ctx context.Context, db *mongo.Database) (bson.M, bson.M, error) {
+	cur, err := db.Collection("settings").Find(ctx, bson.M{"key": bson.M{"$in": bson.A{"auto_delete", "after_delete"}}, "channel": bson.M{"$exists": false}})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cur.Close(ctx)
+	auto, after := bson.M{}, bson.M{}
+	for cur.Next(ctx) {
+		var doc bson.M
+		if err := cur.Decode(&doc); err != nil {
+			return nil, nil, err
+		}
+		if doc["key"] == "auto_delete" {
+			auto = doc
+		} else {
+			after = doc
+		}
+	}
+	return auto, after, cur.Err()
+}
+
+func preserveAfterDeleteTasks(ctx context.Context, db *mongo.Database, cfg bson.M) error {
 	text, _ := cfg["text"].(string)
-	if text == "" { text = DefaultSettingsAfterText }
+	if text == "" {
+		text = DefaultSettingsAfterText
+	}
 	button, _ := cfg["button_text"].(string)
-	if button == "" { button = DefaultSettingsAfterButton }
+	if button == "" {
+		button = DefaultSettingsAfterButton
+	}
 	enabled, _ := cfg["enabled"].(bool)
 	cb, _ := cfg["callback_button_enabled"].(bool)
 	cbText, _ := cfg["callback_button_text"].(string)
-	_, err = db.Collection("tasks").UpdateMany(ctx, bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}}, bson.M{"$set": bson.M{"after_delete_snapshot": bson.M{"enabled": enabled, "text": text, "button_text": button, "callback_button_enabled": cb, "callback_button_text": cbText}}})
+	_, err := db.Collection("tasks").UpdateMany(ctx, bson.M{"status": bson.M{"$in": bson.A{"pending", "processing"}}, "after_delete_snapshot": bson.M{"$exists": false}}, bson.M{"$set": bson.M{"after_delete_snapshot": bson.M{"enabled": enabled, "text": text, "button_text": button, "callback_button_enabled": cb, "callback_button_text": cbText}}})
 	return err
 }
 
 func setAutoDeleteEnabled(ctx context.Context, db *mongo.Database, enabled bool) error {
+	var after bson.M
 	if !enabled {
-		if err := preserveAfterDeleteTasks(ctx, db); err != nil { return err }
+		_, cfg, err := loadDeleteSettings(ctx, db)
+		if err != nil {
+			return err
+		}
+		after = cfg
 	}
-	if err := PatchSetting(ctx, db, "auto_delete", bson.M{"enabled": enabled}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice}); err != nil { return err }
+	return applyAutoDeleteEnabled(ctx, db, enabled, after)
+}
+
+func applyAutoDeleteEnabled(ctx context.Context, db *mongo.Database, enabled bool, after bson.M) error {
+	if !enabled {
+		if err := preserveAfterDeleteTasks(ctx, db, after); err != nil {
+			return err
+		}
+	}
+	if err := PatchSetting(ctx, db, "auto_delete", bson.M{"enabled": enabled}, bson.M{"minutes": 5, "notice": DefaultSettingsNotice}); err != nil {
+		return err
+	}
 	if !enabled {
 		return PatchSetting(ctx, db, "after_delete", bson.M{"enabled": false}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
 	}
@@ -44,9 +81,21 @@ func setAutoDeleteEnabled(ctx context.Context, db *mongo.Database, enabled bool)
 }
 
 func setAfterDeleteEnabled(ctx context.Context, db *mongo.Database, enabled bool) error {
+	auto, after, err := loadDeleteSettings(ctx, db)
+	if err != nil {
+		return err
+	}
+	return applyAfterDeleteEnabled(ctx, db, enabled, auto, after)
+}
+
+func applyAfterDeleteEnabled(ctx context.Context, db *mongo.Database, enabled bool, auto, after bson.M) error {
 	if enabled {
-		if err := db.Collection("settings").FindOne(ctx, bson.M{"key": "auto_delete", "enabled": true}).Err(); err != nil { return err }
-	} else if err := preserveAfterDeleteTasks(ctx, db); err != nil { return err }
+		if auto["enabled"] != true {
+			return mongo.ErrNoDocuments
+		}
+	} else if err := preserveAfterDeleteTasks(ctx, db, after); err != nil {
+		return err
+	}
 	return PatchSetting(ctx, db, "after_delete", bson.M{"enabled": enabled}, bson.M{"text": DefaultSettingsAfterText, "button_text": DefaultSettingsAfterButton})
 }
 
