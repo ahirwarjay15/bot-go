@@ -90,3 +90,29 @@ func TestOptimizationPrivateBulkCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryVerificationExclusion(t *testing.T) {
+	key := gateKey{userID: 321, payload: "same"}
+	for range 20 {
+		var wg sync.WaitGroup
+		wins := make(chan bool, 32)
+		for range cap(wins) {
+			wg.Go(func() {
+				if beginVerification(key) {
+					wins <- true
+				}
+			})
+		}
+		wg.Wait()
+		if len(wins) != 1 {
+			t.Fatalf("concurrent verifications: %d", len(wins))
+		}
+		for _, other := range []gateKey{{userID: 322, payload: key.payload}, {userID: key.userID, payload: "other"}} {
+			if !beginVerification(other) {
+				t.Fatal("unrelated verification blocked")
+			}
+			endVerification(other)
+		}
+		endVerification(key)
+	}
+}

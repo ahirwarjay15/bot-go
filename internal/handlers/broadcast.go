@@ -479,6 +479,47 @@ func loadBroadcastRecipients(ctx context.Context, db *mongo.Database, jobID any)
 	return err
 }
 
+const broadcastBatchSize = 10
+
+// Probe once so an idle job or a future retry doesn't fan out empty queries.
+// Each remaining slot claims independently, with a common eligibility cutoff.
+func claimBroadcastBatch(ctx context.Context, db *mongo.Database, jobID any) ([]bson.M, error) {
+	coll := db.Collection("broadcast_recipients")
+	now := time.Now().UTC()
+	claim := func() (bson.M, error) {
+		var rec bson.M
+		err := coll.FindOneAndUpdate(ctx, eligibleBroadcastRecipientFilter(jobID, now),
+			bson.M{"$set": bson.M{"status": "sending", "attempted_at": now}, "$unset": bson.M{"retry_at": ""}},
+			options.FindOneAndUpdate().SetSort(bson.D{{Key: "user_id", Value: 1}}).SetProjection(bson.M{"_id": 1, "user_id": 1, "copied_id": 1})).Decode(&rec)
+		if err == mongo.ErrNoDocuments {
+			return nil, nil
+		}
+		return rec, err
+	}
+	first, err := claim()
+	if err != nil || first == nil {
+		return nil, err
+	}
+	recipients := make([]bson.M, 1, broadcastBatchSize)
+	recipients[0] = first
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for i := 1; i < broadcastBatchSize; i++ {
+		wg.Go(func() {
+			rec, claimErr := claim()
+			mu.Lock()
+			defer mu.Unlock()
+			if claimErr != nil {
+				err = errors.Join(err, claimErr)
+			} else if rec != nil {
+				recipients = append(recipients, rec)
+			}
+		})
+	}
+	wg.Wait()
+	return recipients, err
+}
+
 // RunBroadcastWorker processes queued broadcasts using MongoDB Change Streams and 10-way concurrent delivery.
 func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) error {
 	if err := recoverBroadcasts(ctx, db); err != nil {
@@ -627,29 +668,11 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			// Claim up to 10 eligible recipients atomically
-			var recipients []bson.M
-			for i := 0; i < 10; i++ {
-				claimTime := time.Now().UTC()
-				var rec bson.M
-				err := db.Collection("broadcast_recipients").FindOneAndUpdate(
-					ctx,
-					eligibleBroadcastRecipientFilter(jobID, claimTime),
-					bson.M{
-						"$set":   bson.M{"status": "sending", "attempted_at": claimTime},
-						"$unset": bson.M{"retry_at": ""},
-					},
-					options.FindOneAndUpdate().SetSort(bson.D{{Key: "user_id", Value: 1}}),
-				).Decode(&rec)
-				if err == mongo.ErrNoDocuments {
-					break
-				}
-				if err != nil {
-					return err
-				}
-				recipients = append(recipients, rec)
+			// Finish confirmed claims even if another slot had a database error.
+			recipients, claimErr := claimBroadcastBatch(ctx, db, jobID)
+			if claimErr != nil && len(recipients) == 0 {
+				return claimErr
 			}
-
 			if len(recipients) == 0 {
 				retryNow := time.Now().UTC()
 				var deferred bson.M
@@ -776,7 +799,7 @@ func RunBroadcastWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databas
 			}
 			wg.Wait()
 			close(failures)
-			if err := <-failures; err != nil {
+			if err := errors.Join(claimErr, <-failures); err != nil {
 				return err
 			}
 		}

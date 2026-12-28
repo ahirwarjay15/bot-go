@@ -5,6 +5,7 @@ package handlers
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/ahirwarjay15/bot-go/internal/config"
 	"github.com/ahirwarjay15/bot-go/internal/database"
 	"github.com/ahirwarjay15/bot-go/internal/fsm"
+	"github.com/ahirwarjay15/bot-go/internal/services"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -164,4 +166,135 @@ func TestLocalOptimizations(t *testing.T) {
 			t.Fatal(r.methods, err)
 		}
 	}
+}
+
+func TestLocalRetryAndQueueOptimizations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var claims atomic.Int32
+	overlap := make(chan struct{})
+	var links []string
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, e *event.CommandStartedEvent) {
+		switch e.CommandName {
+		case "find":
+			if e.Command.Lookup("find").StringValue() == "force_join_links" {
+				links = append(links, e.Command.Lookup("filter").String())
+			}
+		case "findAndModify":
+			switch claims.Add(1) {
+			case 2:
+				select {
+				case <-overlap:
+				case <-time.After(3 * time.Second):
+					t.Error("claims did not overlap")
+				}
+			case 3:
+				close(overlap)
+			}
+		}
+	}}
+	client, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:27099/?replicaSet=local").SetMonitor(monitor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Disconnect(context.Background())
+	db := client.Database("fixture_" + bson.NewObjectID().Hex())
+	defer db.Drop(context.Background())
+	insert := func(t *testing.T, name string, row bson.M) {
+		t.Helper()
+		if _, err := db.Collection(name).InsertOne(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("direct and private links", func(t *testing.T) {
+		const public = "https://t.me/Public"
+		const private = "https://t.me/+saved"
+		cfg := map[string]bson.M{"public": {"button_url": public}, "private": {"button_url": private}}
+		insert(t, "force_join_links", bson.M{"channel": "private", "invite_link": private})
+		render := func(ch ...string) []gotgbot.InlineKeyboardButton {
+			return buildForceJoinMarkup(ctx, db, ch, cfg, nil, "payload", true, "Retry").InlineKeyboard[0]
+		}
+		if render("public")[0].Url != public || len(links) != 0 {
+			t.Fatal(links)
+		}
+		row := render("public", "private")
+		if len(links) != 1 || strings.Contains(links[0], "public") || row[0].Url != public || row[1].Url != private {
+			t.Fatal(links, row)
+		}
+		cfg["private"]["button_url"] = "https://t.me/+obsolete"
+		if render("private")[0].CallbackData != "forcejoin:repair:private" {
+			t.Fatal("accepted obsolete invite")
+		}
+	})
+	t.Run("atomic broadcast claims", func(t *testing.T) {
+		now := time.Now()
+		for i := 1; i <= 21; i++ {
+			rec := bson.M{"job_id": "batch", "status": "pending", "user_id": int64(i)}
+			if i == 1 {
+				rec["copied_id"] = int64(45)
+				rec["retry_at"] = now.Add(-time.Minute)
+			}
+			if i == 21 {
+				rec["retry_at"] = now.Add(time.Hour)
+			}
+			insert(t, "broadcast_recipients", rec)
+		}
+		seen := map[int64]bool{}
+		for _, want := range []int{10, 10, 0} {
+			rows, err := claimBroadcastBatch(ctx, db, "batch")
+			if err != nil || len(rows) != want {
+				t.Fatal(rows, err)
+			}
+			for _, r := range rows {
+				id, _ := database.ToInt64(r["user_id"])
+				if id <= 0 || id > 20 || seen[id] || r["_id"] == nil || (id == 1 && r["copied_id"] != int64(45)) {
+					t.Fatal(r)
+				}
+				seen[id] = true
+			}
+		}
+		if claims.Load() != 21 || len(seen) != 20 {
+			t.Fatal(claims.Load(), len(seen))
+		}
+		if err := recoverBroadcasts(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := claimBroadcastBatch(ctx, db, "batch")
+		if err != nil || len(rows) != 1 || rows[0]["copied_id"] != int64(45) {
+			t.Fatal(rows, err)
+		}
+	})
+	t.Run("safe partial retention", func(t *testing.T) {
+		coll := db.Collection("delivery_requests")
+		if _, err := coll.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "request_key", Value: 1}}, Options: options.Index().SetUnique(true)}); err != nil {
+			t.Fatal(err)
+		}
+		for key, status := range map[string]string{"old": "partial", "recent": "partial", "resume": "partial", "unknown": "unknown", "waiting": "flood_wait", "processing": "processing", "incomplete": "partial", "done": "done", "failed": "failed"} {
+			row := bson.M{"request_key": key, "updated_at": time.Now().Add(-31 * 24 * time.Hour), "payload": "link", "user_id": 15, "status": status, "sent": 1, "failed": 1}
+			switch key {
+			case "recent":
+				row["updated_at"] = time.Now()
+			case "resume":
+				row["resume"] = bson.M{"due": time.Now()}
+			case "incomplete":
+				delete(row, "sent")
+			}
+			insert(t, "delivery_requests", row)
+		}
+		for _, want := range []int64{1, 0} {
+			result, err := database.CleanupCompletedTransients(ctx, db)
+			if err != nil || result["compacted_partial_requests"] != want {
+				t.Fatal(result, err)
+			}
+		}
+		if n, err := coll.CountDocuments(ctx, bson.M{"payload": "link"}); err != nil || n != 6 {
+			t.Fatal(n, err)
+		}
+		if err := coll.FindOne(ctx, bson.M{"request_key": "old", "status": "partial", "sent": 1, "failed": 1, "payload": bson.M{"$exists": false}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := services.ClaimDeliveryRequest(ctx, db, "old", 15, "link"); ok || err != nil {
+			t.Fatal("duplicate partial replay", ok, err)
+		}
+	})
 }

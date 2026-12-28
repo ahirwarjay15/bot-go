@@ -78,8 +78,26 @@ func (g *gateAnimState) markCycle() {
 
 var (
 	fjLockMu sync.Mutex
-	fjLocks  = make(map[gateKey]*sync.Mutex)
+	fjLocks  = make(map[gateKey]struct{})
 )
+
+// Membership in the set is the lock. Never expose an unlocked entry
+// between finishing one verification and removing its key.
+func beginVerification(key gateKey) bool {
+	fjLockMu.Lock()
+	defer fjLockMu.Unlock()
+	if _, busy := fjLocks[key]; busy {
+		return false
+	}
+	fjLocks[key] = struct{}{}
+	return true
+}
+
+func endVerification(key gateKey) {
+	fjLockMu.Lock()
+	delete(fjLocks, key)
+	fjLockMu.Unlock()
+}
 
 func BuildStartMarkup(cfg bson.M) *gotgbot.InlineKeyboardMarkup {
 	var rows [][]gotgbot.InlineKeyboardButton
@@ -488,7 +506,7 @@ func LoadForceJoinInviteLinks(ctx context.Context, db *mongo.Database, channels 
 		"channel":     bson.M{"$in": unique},
 		"invite_link": bson.M{"$exists": true},
 		"expires_at":  bson.M{"$exists": false},
-	})
+	}, options.Find().SetProjection(bson.M{"channel": 1, "invite_link": 1, "_id": 0}))
 	if err != nil {
 		return out
 	}
@@ -747,11 +765,21 @@ func EnsureForceJoinLink(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 	return true
 }
 
-func ResolveForceJoinButtonTarget(ctx context.Context, db *mongo.Database, channel string, channelCfg bson.M, savedLinks map[string]bson.M) string {
-	target, _ := channelCfg["button_url"].(string)
-	if target != "" && !strings.HasPrefix(target, "https://t.me/+") {
-		return target
+// Only saved direct URLs bypass the invite lookup. Private invite URLs
+// must still match a non-expiring entry in force_join_links.
+func directForceJoinURL(cfg bson.M) string {
+	target, _ := cfg["button_url"].(string)
+	if strings.HasPrefix(target, "https://t.me/+") {
+		return ""
 	}
+	return target
+}
+
+func ResolveForceJoinButtonTarget(ctx context.Context, db *mongo.Database, channel string, channelCfg bson.M, savedLinks map[string]bson.M) string {
+	if direct := directForceJoinURL(channelCfg); direct != "" {
+		return direct
+	}
+	target, _ := channelCfg["button_url"].(string)
 	var saved bson.M
 	if savedLinks == nil {
 		_ = db.Collection("force_join_links").FindOne(ctx, bson.M{
@@ -1279,7 +1307,13 @@ func editForceJoinPost(bot *gotgbot.Bot, msg *gotgbot.Message, text string, mark
 }
 
 func buildForceJoinMarkup(ctx context.Context, db *mongo.Database, missing []string, channelConfigs map[string]bson.M, forceCfg bson.M, payload string, verifyButton bool, defaultVerifyLabel string) *gotgbot.InlineKeyboardMarkup {
-	savedLinks := LoadForceJoinInviteLinks(ctx, db, missing)
+	var needLinks []string
+	for _, ch := range missing {
+		if directForceJoinURL(channelConfigs[ch]) == "" {
+			needLinks = append(needLinks, ch)
+		}
+	}
+	savedLinks := LoadForceJoinInviteLinks(ctx, db, needLinks)
 	var joinButtons []gotgbot.InlineKeyboardButton
 	for idx, ch := range missing {
 		chCfg := channelConfigs[ch]
@@ -1946,26 +1980,11 @@ func (pages *CommandPages) HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context
 	payload := parts[2]
 	key := gateKey{userID: q.From.Id, payload: payload}
 
-	fjLockMu.Lock()
-	mu, ok := fjLocks[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		fjLocks[key] = mu
-	}
-	fjLockMu.Unlock()
-
-	if !mu.TryLock() {
+	if !beginVerification(key) {
 		_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "ᴠᴇʀɪꜰʏɪɴɢ...", ShowAlert: false})
 		return nil
 	}
-	defer func() {
-		mu.Unlock()
-		fjLockMu.Lock()
-		if fjLocks[key] == mu {
-			delete(fjLocks, key)
-		}
-		fjLockMu.Unlock()
-	}()
+	defer endVerification(key)
 
 	var sideTasks sync.WaitGroup
 	defer sideTasks.Wait()

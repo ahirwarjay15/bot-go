@@ -12,6 +12,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 )
 
+const partialDetailRetention = 30 * 24 * time.Hour
+
 func CleanupCompletedTransients(ctx context.Context, db *mongo.Database) (map[string]int64, error) {
 	result := map[string]int64{
 		"done_tasks":                 0,
@@ -32,6 +34,19 @@ func CleanupCompletedTransients(ctx context.Context, db *mongo.Database) (map[st
 		return result, err
 	}
 	result["finished_delivery_requests"] = r2.DeletedCount
+
+	// A partial send is terminal, but its unique request key still prevents
+	// replay. Keep that key, status, counts and last update. Never age out an
+	// unknown outcome or a resumable checkpoint based on time alone.
+	compacted, err := db.Collection("delivery_requests").UpdateMany(ctx, bson.M{
+		"status": "partial", "updated_at": bson.M{"$lt": time.Now().UTC().Add(-partialDetailRetention)},
+		"sent": bson.M{"$gt": 0}, "failed": bson.M{"$gt": 0}, "resume": bson.M{"$exists": false},
+		"request_key": bson.M{"$type": "string", "$ne": ""}, "payload": bson.M{"$exists": true},
+	}, bson.M{"$unset": bson.M{"payload": "", "user_id": "", "created_at": "", "last_retry_at": ""}})
+	if err != nil {
+		return result, err
+	}
+	result["compacted_partial_requests"] = compacted.ModifiedCount
 
 	cur, err := db.Collection("broadcast_jobs").Find(
 		ctx,
