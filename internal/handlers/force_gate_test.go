@@ -16,6 +16,7 @@ import (
 type gateTestClient struct {
 	gotgbot.BotClient
 	delay                time.Duration
+	blocked              bool
 	first, edits, checks atomic.Int32
 }
 
@@ -24,6 +25,9 @@ func (c *gateTestClient) RequestWithContext(_ context.Context, _ string, method 
 	case "getChatMember":
 		c.checks.Add(1)
 		time.Sleep(c.delay)
+		if c.blocked {
+			return json.RawMessage(`{"status":"left","user":{"id":7,"first_name":"Test"}}`), nil
+		}
 		return json.RawMessage(`{"status":"member","user":{"id":7,"first_name":"Test"}}`), nil
 	case "sendMessage", "sendPhoto", "sendAnimation":
 		c.first.Add(1)
@@ -63,7 +67,7 @@ func TestForceGateTiming(t *testing.T) {
 				}
 				cfg := NormalizeAnimationConfig(bson.M{"mode": tc.mode, "speed": 0.2, "frames": bson.A{"one", "two", "three"}[:tc.frames]})
 				begin := time.Now()
-				missing, post := verifyWithAnimation(t.Context(), bot, nil, 7, "payload", &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media)
+				missing, post := verifyWithAnimation(t.Context(), bot, nil, 7, "payload", &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media, false)
 				id := cancelGateAnimation(bot, 7, "payload", false)
 				if len(missing) != 0 || client.checks.Load() != 2 || (post != nil) != (media != nil) || (id == 42) != (tc.mode == "message") {
 					t.Fatal("wrong verification or animation result")
@@ -73,5 +77,34 @@ func TestForceGateTiming(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Simulated time distinguishes a skipped minimum from a skipped verification.
+func TestMessageGateRounds(t *testing.T) {
+	for _, route := range []string{"direct", "verify"} {
+		for _, blocked := range []bool{false, true} {
+			for _, delay := range []time.Duration{50 * time.Millisecond, 30 * time.Second} {
+				t.Run(fmt.Sprintf("%s/blocked=%t/%s", route, blocked, delay), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						c := &gateTestClient{delay: delay, blocked: blocked}
+						bot := &gotgbot.Bot{BotClient: c}
+						cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three"}})
+						begin := time.Now()
+						missing, _ := verifyWithAnimation(t.Context(), bot, nil, 7, "file", &gotgbot.Message{}, []string{"@First"}, nil, cfg, nil, route == "direct")
+						cancelGateAnimation(bot, 7, "file", false)
+						want, edits := delay, int32(0)
+						if delay == 30*time.Second {
+							edits = 29 // Initial send + 29 edits = ten complete three-frame rounds.
+						} else if blocked || route == "verify" {
+							want, edits = 500*time.Millisecond, 2
+						}
+						if (len(missing) > 0) != blocked || c.checks.Load() != 1 || c.first.Load() != 1 || c.edits.Load() != edits || time.Since(begin) != want {
+							t.Fatalf("missing=%v checks=%d first=%d edits=%d elapsed=%v", missing, c.checks.Load(), c.first.Load(), c.edits.Load(), time.Since(begin))
+						}
+					})
+				})
+			}
+		}
 	}
 }

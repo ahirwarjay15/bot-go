@@ -62,7 +62,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			blocked, retry := tc.blocked, tc.retry
 			noDelivery := blocked || tc.missing
 			animated := tc.gated && !tc.disabled
-			multi := animated && !tc.single && !tc.poster
+			requireRound := animated && !tc.single && !tc.poster && (blocked || retry)
 			frameDelete, promptSend := make(chan struct{}), make(chan struct{})
 			participants := int32(4)
 			if tc.disabled {
@@ -89,7 +89,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				wait(allStarted, "parallel verification")
 			}
 			checkAccess := func() {
-				if tc.gated && (blocked || members.Load() != 2 || (multi && edits.Load() == 0)) {
+				if tc.gated && (blocked || members.Load() != 2 || (requireRound && edits.Load() == 0)) {
 					t.Error("premature blink or file lookup")
 				}
 			}
@@ -231,7 +231,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						wait(lookup, "lookup")
 						id = 9
 					} else if blocked {
-						if (multi && edits.Load() < 1) || !strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
+						if (requireRound && edits.Load() < 1) || !strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
 							t.Error("missing verification panel or minimum round")
 						}
 						if prompts.Add(1) == 1 {
@@ -348,7 +348,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			if animated && !(tc.poster && blocked) {
 				wantCleanup = 1
 			}
-			if tc.gated && ((multi && edits.Load() < 1) || cleaned.Load() != wantCleanup || members.Load() != 2 || started.Load() != participants) {
+			if tc.gated && ((requireRound && edits.Load() < 1) || cleaned.Load() != wantCleanup || members.Load() != 2 || started.Load() != participants) {
 				t.Errorf("edits=%d cleanup=%d members=%d started=%d", edits.Load(), cleaned.Load(), members.Load(), started.Load())
 			}
 			if reads.Load() != wantReads || settings.Load() != wantSettings || sends.Load() != wantBlink || deletes.Load() != wantBlink || copies.Load() != wantCopies || notices.Load() != wantNotices {
