@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptrace"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -67,8 +68,8 @@ func TestForceGateTiming(t *testing.T) {
 				}
 				cfg := NormalizeAnimationConfig(bson.M{"mode": tc.mode, "speed": 0.2, "frames": bson.A{"one", "two", "three"}[:tc.frames]})
 				begin := time.Now()
-				missing, post := verifyWithAnimation(t.Context(), bot, nil, 7, "payload", &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media, false)
-				id := cancelGateAnimation(bot, 7, "payload", false)
+				missing, post, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First", "@Second"}, nil, cfg, media, false)
+				id := anim.finish()
 				if len(missing) != 0 || client.checks.Load() != 2 || (post != nil) != (media != nil) || (id == 42) != (tc.mode == "message") {
 					t.Fatal("wrong verification or animation result")
 				}
@@ -91,8 +92,8 @@ func TestMessageGateRounds(t *testing.T) {
 						bot := &gotgbot.Bot{BotClient: c}
 						cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.25, "frames": bson.A{"one", "two", "three"}})
 						begin := time.Now()
-						missing, _ := verifyWithAnimation(t.Context(), bot, nil, 7, "file", &gotgbot.Message{}, []string{"@First"}, nil, cfg, nil, route == "direct")
-						cancelGateAnimation(bot, 7, "file", false)
+						missing, _, anim := verifyWithAnimation(t.Context(), bot, nil, 7, &gotgbot.Message{}, []string{"@First"}, nil, cfg, nil, route == "direct")
+						anim.finish()
 						want, edits := delay, int32(0)
 						if delay == 30*time.Second {
 							edits = 29 // Initial send + 29 edits = ten complete three-frame rounds.
@@ -107,4 +108,80 @@ func TestMessageGateRounds(t *testing.T) {
 			}
 		}
 	}
+}
+
+type replacementClient struct {
+	gotgbot.BotClient
+	written   atomic.Bool
+	deletions atomic.Int32
+	deleted   chan struct{}
+}
+
+func (c *replacementClient) RequestWithContext(ctx context.Context, _ string, method string, params map[string]any, _ *gotgbot.RequestOpts) (json.RawMessage, error) {
+	if method == "deleteMessage" {
+		if !c.written.Load() || params["message_id"] != int64(8) {
+			return nil, fmt.Errorf("early or incorrect delete")
+		}
+		if c.deletions.Add(1) == 1 {
+			close(c.deleted)
+		}
+		return json.RawMessage("true"), nil
+	}
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace == nil || trace.WroteRequest == nil {
+		return nil, fmt.Errorf("missing send trace")
+	}
+	trace.WroteRequest(httptrace.WroteRequestInfo{Err: fmt.Errorf("failed write")})
+	c.written.Store(true)
+	trace.WroteRequest(httptrace.WroteRequestInfo{})
+	trace.WroteRequest(httptrace.WroteRequestInfo{})
+	// Hold the response until the delete is received.
+	select {
+	case <-c.deleted:
+	case <-time.After(time.Second):
+		return nil, fmt.Errorf("delete waited for response")
+	}
+	return json.RawMessage(`{"message_id":9,"chat":{"id":7,"type":"private"}}`), nil
+}
+
+func TestGateReplacementOrder(t *testing.T) {
+	for _, kind := range []string{"text", "photo", "animation"} {
+		t.Run(kind, func(t *testing.T) {
+			c := &replacementClient{deleted: make(chan struct{})}
+			bot := &gotgbot.Bot{BotClient: c}
+			var media *ForceJoinMedia
+			if kind != "text" {
+				media = &ForceJoinMedia{Type: kind, FileID: "fixture"}
+			}
+			post := replaceGateFrame(bot, 7, 8, nil, media, "Join", nil)
+			if post == nil || post.MessageId != 9 || c.deletions.Load() != 1 {
+				t.Fatalf("post=%v deletes=%d", post, c.deletions.Load())
+			}
+		})
+	}
+}
+
+func TestIndependentGateAnimations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &gateTestClient{}
+		bot := &gotgbot.Bot{BotClient: client}
+		cfg := NormalizeAnimationConfig(bson.M{"mode": "message", "speed": 0.2, "frames": bson.A{"one", "two"}})
+		start := func() *gateAnimState { return startGateAnimation(bot, 7, &gotgbot.Message{}, "", nil, cfg, false) }
+		first, second := start(), start()
+		if first == nil || second == nil || first == second {
+			t.Fatal("expected two independent animations")
+		}
+		synctest.Wait()
+		select {
+		case <-first.stopCh:
+			t.Fatal("second verification stopped the first")
+		default:
+		}
+		first.finish()
+		<-second.cycleCh
+		second.finish()
+		if client.edits.Load() != 1 {
+			t.Fatalf("expected only the second animation to continue, edits=%d", client.edits.Load())
+		}
+	})
 }
