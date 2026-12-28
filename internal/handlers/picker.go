@@ -174,7 +174,7 @@ func checkForceJoinAdmins(b *gotgbot.Bot, chat *gotgbot.ChatFullInfo, userID int
 	if rights.Status != "administrator" && rights.Status != "creator" {
 		return errors.New("Make the bot an administrator and select the chat again.")
 	}
-	if chat.Username == "" && rights.Status != "creator" && !rights.CanInviteUsers {
+	if rights.Status != "creator" && !rights.CanInviteUsers {
 		return errors.New("The bot needs permission to create invite links. Enable it and try again.")
 	}
 	return nil

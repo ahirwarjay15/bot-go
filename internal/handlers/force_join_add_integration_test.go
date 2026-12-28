@@ -207,3 +207,79 @@ func TestLocalRemovedInviteRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalPublicInvites(t *testing.T) {
+	ctx := t.Context()
+	settings := &config.Settings{OwnerIDs: []int64{7}, MongoDBURI: "mongodb://127.0.0.1:27099/?replicaSet=local", MongoDBDBName: "fixture_" + bson.NewObjectID().Hex()}
+	db := database.NewDatabase(settings, true, false)
+	if err := db.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	defer db.DB.Drop(ctx)
+	const ch = "-10055"
+	const id = int64(-10055)
+	r := &optimizationRecorder{status: "left"}
+	b := &gotgbot.Bot{BotClient: r}
+	if err := PatchSetting(ctx, db.DB, "force_join", bson.M{"channels": bson.A{ch}, "enabled": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Collection("settings").InsertOne(ctx, bson.M{"key": "force_join_channel", "channel": ch, "chat_id": id, "button_url": "https://t.me/OldName", "is_private": false, "channel_title": "Keep", "metadata_cached_at": time.Now(), "mode": "normal"}); err != nil {
+		t.Fatal(err)
+	}
+	r.reject = "createChatInviteLink"
+	UpgradePublicForceJoinLinks(ctx, b, db.DB, settings)
+	if err := db.DB.Collection("settings").FindOne(ctx, bson.M{"channel": ch, "button_url": "https://t.me/OldName"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	*r = optimizationRecorder{status: "left"}
+	UpgradePublicForceJoinLinks(ctx, b, db.DB, settings)
+	UpgradePublicForceJoinLinks(ctx, b, db.DB, settings)
+	if !slices.Equal(r.methods, []string{"createChatInviteLink"}) {
+		t.Fatal(r.methods)
+	}
+	check := func(want string, missing bool) {
+		t.Helper()
+		_, channels, saved, err := loadForceJoinSettings(ctx, db.DB, settings)
+		if err != nil || saved[ch]["is_private"] != false || saved[ch]["channel_title"] != "Keep" {
+			t.Fatal(saved, err)
+		}
+		r.methods = nil
+		if got := JoinStatus(ctx, b, 7, channels, db.DB, saved); (len(got) > 0) != missing || !slices.Equal(r.methods, []string{"getChatMember"}) {
+			t.Fatal(got, r.methods)
+		}
+		if url := buildForceJoinMarkup(ctx, db.DB, channels, saved, nil, "file", true, "Retry").InlineKeyboard[0][0].Url; url != want {
+			t.Fatal(url)
+		}
+	}
+	pending := func() {
+		req := &gotgbot.ChatJoinRequest{Chat: gotgbot.Chat{Id: id, Type: "channel"}, From: gotgbot.User{Id: 7}}
+		if err := HandleChatJoinRequest(b, &ext.Context{Update: &gotgbot.Update{ChatJoinRequest: req}}, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending()
+	check("https://t.me/+Normal", true)
+	if err := removeForceJoinChat(ctx, b, db.DB, settings, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.Collection("tasks").FindOne(ctx, bson.M{"kind": "force_join_revoke", "invite_link": "https://t.me/+Normal", "chat_id": id}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, channels, _, err := loadForceJoinSettings(ctx, db.DB, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := &gotgbot.ChatFullInfo{Id: id, Type: "channel", Title: "Keep", Username: "Public"}
+	if err := addForceJoinChat(ctx, b, db.DB, cfg, channels, chat, "join_request"); err != nil {
+		t.Fatal(err)
+	}
+	check("https://t.me/+Example", true)
+	pending()
+	check("https://t.me/+Example", false)
+	ev := &gotgbot.ChatMemberUpdated{Chat: gotgbot.Chat{Id: id, Username: "Public", Type: "channel"}, OldChatMember: gotgbot.ChatMemberLeft{}, NewChatMember: gotgbot.ChatMemberMember{User: gotgbot.User{Id: 7}}}
+	if err := HandleChatMember(b, &ext.Context{Update: &gotgbot.Update{ChatMember: ev}}, db); err != nil {
+		t.Fatal(err)
+	}
+	check("https://t.me/+Example", true)
+}

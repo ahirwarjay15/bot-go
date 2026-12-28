@@ -630,6 +630,25 @@ func savedForceJoinID(channel string, cfg bson.M) int64 {
 	return id
 }
 
+// Upgrade saved username buttons once under the polling lease, outside verification.
+func UpgradePublicForceJoinLinks(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, settings *config.Settings) {
+	_, channels, saved, err := loadForceJoinSettings(ctx, db, settings)
+	if err != nil {
+		slog.Warn("Cannot load Force Sub links", "err", err)
+		return
+	}
+	for _, ch := range channels {
+		cfg := saved[ch]
+		url, _ := cfg["button_url"].(string)
+		if !strings.HasPrefix(url, "https://t.me/") || isForceJoinInvite(url) {
+			continue
+		}
+		if !EnsureForceJoinLink(ctx, bot, db, ch, cfg) {
+			slog.Warn("Public Force Sub invite upgrade pending, check invite permission", "channel", ch)
+		}
+	}
+}
+
 func EnsureForceJoinLink(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, channel string, channelCfg bson.M) bool {
 	var legacy bson.M
 	hasLegacy := db.Collection("force_join_links").FindOne(ctx, bson.M{
@@ -638,7 +657,8 @@ func EnsureForceJoinLink(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 	}).Decode(&legacy) == nil
 
 	hasLegacySettings := channelCfg["expires_at"] != nil || channelCfg["refresh_at"] != nil || channelCfg["link_mode"] != nil
-	if channelCfg["metadata_cached_at"] != nil && channelCfg["button_url"] != nil && !hasLegacy && !hasLegacySettings {
+	oldURL, _ := channelCfg["button_url"].(string)
+	if channelCfg["managed_invite"] == true && isForceJoinInvite(oldURL) && !hasLegacy && !hasLegacySettings {
 		return true
 	}
 
@@ -671,46 +691,35 @@ func EnsureForceJoinLink(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 		defaultMode = "normal"
 	}
 	mode, _ := channelCfg["mode"].(string)
+	if mode == "request" {
+		mode = "join_request"
+	}
 	if mode != "normal" && mode != "join_request" {
 		mode = defaultMode
 	}
 
-	var target string
-	if chat.Username != "" {
-		target = "https://t.me/" + chat.Username
-	} else {
-		var existing bson.M
-		if db.Collection("force_join_links").FindOne(ctx, bson.M{
-			"channel":     channel,
-			"invite_link": bson.M{"$exists": true},
-			"expires_at":  bson.M{"$exists": false},
-			"mode":        mode,
-		}).Decode(&existing) == nil {
-			target, _ = existing["invite_link"].(string)
-		}
-		if target == "" {
-			invite, createErr := bot.CreateChatInviteLinkWithContext(ctx, chat.Id, &gotgbot.CreateChatInviteLinkOpts{
-				CreatesJoinRequest: mode == "join_request",
-			})
-			if createErr != nil {
-				slog.Warn("Could not create stable Force Sub invite", "channel", channel, "err", createErr)
-				return false
-			}
-			target = invite.InviteLink
-			if _, insErr := db.Collection("force_join_links").InsertOne(ctx, bson.M{
-				"channel":     channel,
-				"chat_id":     chat.Id,
-				"invite_link": target,
-				"mode":        mode,
-				"created_at":  time.Now().UTC(),
-			}); insErr != nil {
-				_, _ = bot.RevokeChatInviteLinkWithContext(ctx, chat.Id, target, nil)
-				slog.Error("Could not persist Force Sub invite", "channel", channel, "err", insErr)
-				return false
-			}
+	var existing bson.M
+	err := db.Collection("force_join_links").FindOne(ctx, bson.M{
+		"channel": channel, "expires_at": bson.M{"$exists": false}, "mode": mode,
+		"invite_link": bson.M{"$regex": `^https://t[.]me/([+]|joinchat/)`},
+	}).Decode(&existing)
+	if err != nil && err != mongo.ErrNoDocuments {
+		return false
+	}
+	target, _ := existing["invite_link"].(string)
+	session, err := db.Client().StartSession()
+	if err != nil {
+		return false
+	}
+	defer session.EndSession(ctx)
+	created := target == ""
+	if created {
+		target, err = newForceJoinInvite(ctx, bot, chat.Id, mode)
+		if err != nil {
+			slog.Warn("Could not create Force Sub invite", "channel", channel, "err", err)
+			return false
 		}
 	}
-
 	title = chat.Title
 	if title == "" {
 		title = strings.TrimSpace(chat.FirstName + " " + chat.LastName)
@@ -719,40 +728,62 @@ func EnsureForceJoinLink(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 		title = strconv.FormatInt(chat.Id, 10)
 	}
 
-	_, err := db.Collection("settings").UpdateOne(
-		ctx,
-		bson.M{"key": "force_join_channel", "channel": channel},
-		bson.M{
-			"$set": bson.M{
-				"key":                "force_join_channel",
-				"channel":            channel,
-				"button_url":         target,
-				"channel_title":      title,
-				"chat_id":            chat.Id,
-				"is_private":         chat.Username == "",
-				"chat_type":          chat.Type,
-				"mode":               mode,
-				"metadata_cached_at": time.Now().UTC(),
+	// Match the original setting so a concurrent removal or replacement wins.
+	filter := bson.M{"key": "force_join_channel", "channel": channel, "button_url": channelCfg["button_url"]}
+	if id, ok := channelCfg["_id"]; ok {
+		filter["_id"] = id
+	}
+	ready := false
+	_, err = session.WithTransaction(ctx, func(tx context.Context) (any, error) {
+		ready = false
+		if created {
+			if _, err := db.Collection("force_join_links").InsertOne(tx, bson.M{"channel": channel, "chat_id": chat.Id, "invite_link": target, "mode": mode, "created_at": time.Now().UTC()}); err != nil {
+				return nil, err
+			}
+		}
+		result, err := db.Collection("settings").UpdateOne(tx, filter,
+			bson.M{
+				"$set": bson.M{
+					"key":        "force_join_channel",
+					"channel":    channel,
+					"button_url": target, "managed_invite": true,
+					"channel_title":      title,
+					"chat_id":            chat.Id,
+					"is_private":         chat.Username == "",
+					"chat_type":          chat.Type,
+					"mode":               mode,
+					"metadata_cached_at": time.Now().UTC(),
+				},
+				"$unset": bson.M{"link_mode": "", "refresh_at": "", "expires_at": ""},
 			},
-			"$unset": bson.M{"link_mode": "", "refresh_at": "", "expires_at": ""},
-		},
-		options.UpdateOne().SetUpsert(true),
-	)
+			options.UpdateOne().SetUpsert(channelCfg["_id"] == nil && oldURL == ""))
+		if err != nil {
+			return nil, err
+		}
+		if result.MatchedCount == 0 && result.UpsertedCount == 0 {
+			return nil, fmt.Errorf("force sub chat changed")
+		}
+		ready = true
+		return nil, nil
+	})
 	if err != nil {
+		if created && !ready {
+			revokeUnusedInvite(ctx, bot, chat.Id, target)
+		}
 		return false
 	}
 	if channelCfg != nil {
 		channelCfg["button_url"] = target
+		channelCfg["managed_invite"] = true
 	}
 	retireLegacyForceJoinLinks(ctx, bot, db, channel)
 	return true
 }
 
-// Only saved direct URLs bypass the invite lookup. Private invite URLs
-// must still match a non-expiring entry in force_join_links.
+// Atomic writes already saved both copies. Legacy invites still require a matching record.
 func directForceJoinURL(cfg bson.M) string {
 	target, _ := cfg["button_url"].(string)
-	if strings.HasPrefix(target, "https://t.me/+") {
+	if isForceJoinInvite(target) && cfg["managed_invite"] != true {
 		return ""
 	}
 	return target
@@ -976,7 +1007,13 @@ func JoinStatus(ctx context.Context, bot *gotgbot.Bot, userID int64, channels []
 			if ch == "" {
 				return
 			}
-			member, err := services.GetChatMemberByRef(ctx, bot, ch, userID)
+			cfg := channelConfigs[ch]
+			cid := savedForceJoinID(ch, cfg)
+			ref := ch
+			if cid != 0 && strings.HasPrefix(ch, "@") {
+				ref = strconv.FormatInt(cid, 10)
+			}
+			member, err := services.GetChatMemberByRef(ctx, bot, ref, userID)
 			if err != nil {
 				// Fail closed on API errors.
 				results[idx] = checkResult{channel: ch}
@@ -985,27 +1022,16 @@ func JoinStatus(ctx context.Context, bot *gotgbot.Bot, userID int64, channels []
 			if member.IsJoined() {
 				return
 			}
-			mode := "join_request"
-			if cfg := channelConfigs[ch]; cfg != nil {
-				if m, ok := cfg["mode"].(string); ok && m != "" {
-					mode = m
+			mode, _ := cfg["mode"].(string)
+			if mode == "" {
+				private, known := forceJoinPrivacy(ch, cfg)
+				if !known || private {
+					mode = "join_request"
 				}
 			}
-			if mode == "join_request" && db != nil {
-				cfg := channelConfigs[ch]
-				private, known := forceJoinPrivacy(ch, cfg)
-				cid := savedForceJoinID(ch, cfg)
-				if !known || (private && cid == 0) {
-					private = false
-					if chat, err := services.GetChatByRef(ctx, bot, ch); err == nil && chat != nil {
-						private = isPrivateChatType(chat.Type, chat.Username)
-						cid = chat.Id
-					}
-				}
-				if private && cid != 0 {
-					results[idx] = checkResult{channel: ch, chatID: &cid}
-					return
-				}
+			if (mode == "join_request" || mode == "request") && db != nil && cid != 0 {
+				results[idx] = checkResult{channel: ch, chatID: &cid}
+				return
 			}
 			results[idx] = checkResult{channel: ch}
 		}(i, raw)
@@ -1865,7 +1891,7 @@ func HandleChatMember(b *gotgbot.Bot, ctx *ext.Context, db *database.Database) e
 	if ev == nil {
 		return nil
 	}
-	if !isPrivateChatType(ev.Chat.Type, ev.Chat.Username) {
+	if ev.Chat.Type != "channel" && ev.Chat.Type != "group" && ev.Chat.Type != "supergroup" {
 		return nil
 	}
 	oldMerged := ev.OldChatMember.MergeChatMember()

@@ -60,13 +60,10 @@ func addForceJoinChat(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, c
 	}
 	defer session.EndSession(ctx)
 	private := chat.Username == ""
-	target := "https://t.me/" + chat.Username
-	if private {
-		target, err = newForceJoinInvite(ctx, b, chat.Id, mode)
-		if err != nil {
-			slog.Warn("Force Sub invite creation failed", "chat_id", chat.Id, "err", err)
-			return errors.New("Could not create an invite. Check the bot's invite permissions and try again.")
-		}
+	target, err := newForceJoinInvite(ctx, b, chat.Id, mode)
+	if err != nil {
+		slog.Warn("Force Sub invite creation failed", "chat_id", chat.Id, "err", err)
+		return errors.New("Could not create an invite. Check the bot's invite permissions and try again.")
 	}
 	title := chat.Title
 	if title == "" {
@@ -85,16 +82,14 @@ func addForceJoinChat(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, c
 	readyToCommit := false
 	_, err = session.WithTransaction(ctx, func(tx context.Context) (any, error) {
 		readyToCommit = false
-		if private {
-			if _, err := db.Collection("force_join_links").InsertOne(tx, bson.M{
-				"channel": channel, "chat_id": chat.Id, "invite_link": target, "mode": mode, "created_at": now,
-			}); err != nil {
-				return nil, err
-			}
+		if _, err := db.Collection("force_join_links").InsertOne(tx, bson.M{
+			"channel": channel, "chat_id": chat.Id, "invite_link": target, "mode": mode, "created_at": now,
+		}); err != nil {
+			return nil, err
 		}
 		settings := db.Collection("settings")
 		_, err := settings.UpdateOne(tx, bson.M{"key": "force_join_channel", "channel": channel},
-			bson.M{"$set": bson.M{"button_url": target, "chat_id": chat.Id, "is_private": private,
+			bson.M{"$set": bson.M{"button_url": target, "managed_invite": true, "added_username": chat.Username, "chat_id": chat.Id, "is_private": private,
 				"channel_title": title, "chat_type": chat.Type, "mode": mode, "metadata_cached_at": now},
 				"$unset": bson.M{"link_mode": "", "refresh_at": "", "expires_at": ""}}, options.UpdateOne().SetUpsert(true))
 		if err != nil {
@@ -115,14 +110,12 @@ func addForceJoinChat(ctx context.Context, b *gotgbot.Bot, db *mongo.Database, c
 	if err != nil {
 		slog.Error("Force Sub add failed", "chat_id", chat.Id, "err", err)
 		// A lost commit acknowledgement is not proof that the invite is unused.
-		if private && !readyToCommit {
+		if !readyToCommit {
 			revokeUnusedInvite(ctx, b, chat.Id, target)
 		}
 		return errors.New("Could not confirm the update. Reopen Force Sub and check the chat list.")
 	}
-	if private {
-		retireLegacyForceJoinLinks(ctx, b, db, channel)
-	}
+	retireLegacyForceJoinLinks(ctx, b, db, channel)
 	return nil
 }
 

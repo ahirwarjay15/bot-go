@@ -138,7 +138,8 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 		title, _ := p["pending_forcejoin_chat_title"].(string)
 		kind, _ := p["pending_forcejoin_chat_type"].(string)
-		chat := &gotgbot.ChatFullInfo{Id: pChatID, Type: kind, Title: title}
+		username, _ := p["pending_chat_username"].(string)
+		chat := &gotgbot.ChatFullInfo{Id: pChatID, Type: kind, Title: title, Username: username}
 		if err := addForceJoinChat(bg, b, db.DB, cfg, channels, chat, mode); err != nil {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: err.Error(), ShowAlert: true})
 			return nil
@@ -185,7 +186,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				chTitle = strings.TrimLeft(ch, "@")
 			}
 			chatType, _ := cfg["chat_type"].(string)
-			isPrivate, _ := forceJoinPrivacy(ch, cfg)
+
 			mode, _ := cfg["mode"].(string)
 			if mode == "" {
 				mode = "normal"
@@ -199,9 +200,7 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 				chatKind = "Group"
 			}
 			details := "Chat: " + html.EscapeString(chTitle)
-			if isPrivate {
-				details += "\nMode: " + modeLabel
-			}
+			details += "\nMode: " + modeLabel
 			EditSettingsPage(b, q, fmt.Sprintf("%s SETTINGS\n\n%s\n\nSelect an option below.", chatKind, details), SettingsKB([][]kbButton{
 				{{"BUTTON TEXT", fmt.Sprintf("settings:forcejoin_label:%d", idx)}, {"REMOVE", fmt.Sprintf("settings:forcejoin_remove_one:%d", idx)}},
 				{{"❮❮ BACK", "settings:forcejoin"}},

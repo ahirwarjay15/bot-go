@@ -225,7 +225,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 
-		forceCfg, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
+		_, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
 		if loadErr != nil {
 			TrackedAnswer(b, store, chatID, userID, "I could not load required chats. Please try again.", "", nil)
 			return true
@@ -233,7 +233,8 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 		ref := selectedChatReference(msg, 5102, 5101)
 		for _, ch := range channels {
 			url, _ := saved[ch]["button_url"].(string)
-			if strings.EqualFold(ch, ref) || (strings.HasPrefix(ref, "@") && strings.EqualFold(url, "https://t.me/"+ref[1:])) {
+			username, _ := saved[ch]["added_username"].(string)
+			if strings.EqualFold(ch, ref) || (username != "" && strings.EqualFold(ref, "@"+username)) || (strings.HasPrefix(ref, "@") && strings.EqualFold(url, "https://t.me/"+ref[1:])) {
 				TrackedAnswer(b, store, chatID, userID, "That Force Sub chat is already configured.", "", nil)
 				return true
 			}
@@ -278,39 +279,24 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 
-		if chat.Username == "" {
-			store.UpdateData(chatID, userID, map[string]any{
-				"pending_forcejoin_chat_id":    chat.Id,
-				"pending_forcejoin_channel_id": channelID,
-				"pending_forcejoin_chat_title": title,
-				"pending_forcejoin_chat_type":  chat.Type,
+		store.UpdateData(chatID, userID, map[string]any{
+			"pending_forcejoin_chat_id":    chat.Id,
+			"pending_forcejoin_channel_id": channelID,
+			"pending_forcejoin_chat_title": title,
+			"pending_forcejoin_chat_type":  chat.Type,
 
-				"pending_forcejoin_panel_chat_id":    curData["forcejoin_panel_chat_id"],
-				"pending_forcejoin_panel_message_id": curData["forcejoin_panel_message_id"],
-			})
-			modeText := fmt.Sprintf("ACCESS MODE\n\nChoose how users join <b>%s</b>. Normal mode allows direct access. Join request mode requires approval.", html.EscapeString(title))
-			modeMarkup := SettingsKB([][]kbButton{{{"NORMAL MODE", "settings:forcejoin_mode:normal"}}, {{"REQUEST MODE", "settings:forcejoin_mode:join_request"}}, {{"BACK", "settings:forcejoin_add"}}})
-			mid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
-			if RefreshSettingsPanel(b, chatID, mid, modeText, modeMarkup) == 0 {
-				TrackedAnswer(b, store, chatID, userID, "I could not open access settings. Select the chat again.", "", nil)
-				return true
-			}
-			store.SetState(chatID, userID, StateSettingWaiting)
-			store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_mode", "input_back_action": "forcejoin_add"})
+			"pending_forcejoin_panel_chat_id":    curData["forcejoin_panel_chat_id"],
+			"pending_forcejoin_panel_message_id": curData["forcejoin_panel_message_id"],
+		})
+		modeText := fmt.Sprintf("ACCESS MODE\n\nChoose how users join <b>%s</b>. Normal mode allows direct access. Join request mode requires approval.", html.EscapeString(title))
+		modeMarkup := SettingsKB([][]kbButton{{{"NORMAL MODE", "settings:forcejoin_mode:normal"}}, {{"REQUEST MODE", "settings:forcejoin_mode:join_request"}}, {{"BACK", "settings:forcejoin_add"}}})
+		mid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
+		if RefreshSettingsPanel(b, chatID, mid, modeText, modeMarkup) == 0 {
+			TrackedAnswer(b, store, chatID, userID, "I could not open access settings. Select the chat again.", "", nil)
 			return true
 		}
-
-		if err := addForceJoinChat(bg, b, db.DB, forceCfg, channels, chat, "normal"); err != nil {
-			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
-			return true
-		}
-		panChat, _ := database.ToInt64(curData["forcejoin_panel_chat_id"])
-		panMid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
-		store.Clear(chatID, userID)
-		if panChat != 0 && panMid > 0 {
-			panelText, panelMarkup := BuildForceJoinPage(bg, db.DB, settings)
-			RefreshSettingsPanel(b, panChat, panMid, panelText, panelMarkup)
-		}
+		store.SetState(chatID, userID, StateSettingWaiting)
+		store.UpdateData(chatID, userID, map[string]any{"field": "forcejoin_wait_mode", "input_back_action": "forcejoin_add"})
 		return true
 	}
 

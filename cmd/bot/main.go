@@ -593,7 +593,11 @@ func main() {
 			handoffUntil.Store(0)
 			slog.Info("Bot polling is ready")
 			wg.Add(1)
-			go func() { defer wg.Done(); services.ConfigureBotCommands(ctx, bot, settings, db.DB) }()
+			go func() {
+				defer wg.Done()
+				services.ConfigureBotCommands(ctx, bot, settings, db.DB)
+				bothandlers.UpgradePublicForceJoinLinks(ctx, bot, db.DB, settings)
+			}()
 		}, Stopped: func() { serviceReady.Store(false); pollingReady.Store(false); stop() }}); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Polling exited with error", "err", err)
 		}

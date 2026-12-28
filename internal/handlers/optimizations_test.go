@@ -27,7 +27,7 @@ func (r *optimizationRecorder) RequestWithContext(ctx context.Context, token, me
 	case "getChat":
 		return json.RawMessage(`{"id":-1001234,"title":"Saved Name","username":"example","type":"` + r.kind + `"}`), nil
 	case "getChatMember":
-		return json.RawMessage(`{"can_manage_chat":true,"status":"` + r.status + `","user":{"id":7,"first_name":"Test"}}`), nil
+		return json.RawMessage(`{"can_manage_chat":true,"can_invite_users":true,"status":"` + r.status + `","user":{"id":7,"first_name":"Test"}}`), nil
 	case "createChatInviteLink":
 		if p["creates_join_request"] == true {
 			return json.RawMessage(`{"invite_link":"https://t.me/+Example","creates_join_request":true}`), nil

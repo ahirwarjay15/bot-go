@@ -107,14 +107,25 @@ func TestLocalOptimizations(t *testing.T) {
 	*r = optimizationRecorder{kind: "channel", status: "administrator"}
 	pickerStore := fsm.NewMemoryStorage()
 	msg.Text = "@example"
-	for range 2 {
+	for attempt := range 2 {
 		pickerStore.SetState(7, 7, StateSettingWaiting)
-		pickerStore.UpdateData(7, 7, map[string]any{"field": "forcejoin_wait_chat"})
+		pickerStore.UpdateData(7, 7, map[string]any{"field": "forcejoin_wait_chat", "forcejoin_panel_chat_id": int64(7), "forcejoin_panel_message_id": int64(33)})
 		if !HandleSettingsInput(b, &ext.Context{EffectiveMessage: msg}, settings, wrapper, pickerStore) {
 			t.Fatal("chat selection ignored")
 		}
+		if attempt == 0 {
+			if pickerStore.GetData(7, 7)["field"] != "forcejoin_wait_mode" {
+				t.Fatal("missing public mode selector", r.methods)
+			}
+			data := "settings:forcejoin_mode:normal"
+			panel := gotgbot.Message{Chat: msg.Chat, MessageId: 33, ReplyMarkup: &gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{CallbackData: data}}}}}
+			q := &gotgbot.CallbackQuery{Data: data, Message: panel, From: *msg.From}
+			if err := HandleSettingsCallback(b, &ext.Context{Update: &gotgbot.Update{CallbackQuery: q}}, settings, wrapper, pickerStore); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if err := db.Collection("settings").FindOne(ctx, bson.M{"channel": "-1001234", "channel_title": "Saved Name", "is_private": false}).Err(); err != nil {
+	if err := db.Collection("settings").FindOne(ctx, bson.M{"channel": "-1001234", "channel_title": "Saved Name", "is_private": false, "button_url": "https://t.me/+Normal"}).Err(); err != nil {
 		t.Fatal(err, r.methods)
 	}
 	before := finds.Load()
