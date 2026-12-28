@@ -4,6 +4,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,10 +30,15 @@ import (
 // Each side waits for the other request to arrive, never for its response.
 func TestLocalBlinkDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name                                      string
+		name, media                               string
 		owner, on, missing, blocked, retry, gated bool
 		single, poster, disabled                  bool
 	}{
+		{name: "direct-photo", media: "photo", gated: true, blocked: true, on: true},
+		{name: "direct-gif", media: "animation", gated: true, blocked: true, on: true},
+		{name: "retry-photo", media: "photo", gated: true, blocked: true, on: true, retry: true},
+		{name: "retry-gif", media: "animation", gated: true, blocked: true, on: true, retry: true},
+		{name: "plain-start", media: "photo", gated: true, blocked: true, on: true},
 		{name: "A2", gated: true, disabled: true, on: true},
 		{name: "A9", gated: true, poster: true, blocked: true, on: true},
 		{name: "B1", gated: true, disabled: true, on: true, retry: true},
@@ -63,9 +69,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			noDelivery := blocked || tc.missing
 			animated := tc.gated && !tc.disabled
 			requireRound := animated && !tc.single && !tc.poster && (blocked || retry)
-			frameDelete, promptSend := make(chan struct{}), make(chan struct{})
+			frameDelete := make(chan struct{})
 			participants := int32(4)
-			if tc.disabled {
+			if tc.disabled || tc.name == "plain-start" {
 				participants = 3
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -100,7 +106,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				}
 				switch e.Command.Lookup("find").StringValue() {
 				case "users":
-					if tc.gated {
+					if tc.gated && tc.name != "plain-start" {
 						arrive()
 					}
 				case "files":
@@ -164,8 +170,20 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			if err := PatchSetting(ctx, db.DB, "auto_delete", bson.M{"enabled": true, "minutes": 5}, nil); err != nil {
 				t.Fatal(err)
 			}
+			if blocked {
+				for _, ch := range cfg.ForceJoinChannels {
+					if _, err := db.DB.Collection("force_join_links").InsertOne(ctx, bson.M{"channel": ch, "invite_link": "https://t.me/" + strings.TrimPrefix(ch, "@")}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.media != "" {
+				if err := PatchSetting(ctx, db.DB, "force_join", bson.M{"media_items": bson.A{bson.M{"type": tc.media, "file_id": "fixture"}}}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			settings.Store(0)
-			var batches atomic.Int32
+			var batches, oldDeletes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				id := 100
 				switch path.Base(r.URL.Path) {
@@ -191,7 +209,27 @@ func TestLocalBlinkDelivery(t *testing.T) {
 					}
 					io.WriteString(w, `{"ok":true,"result":true}`)
 					return
-				case "editMessageText":
+				case "editMessageMedia", "editMessageText":
+					if strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") || tc.name == "plain-start" && path.Base(r.URL.Path) == "editMessageMedia" {
+						if !blocked || r.FormValue("message_id") != "8" || (requireRound && edits.Load() < 1) || !strings.Contains(r.FormValue("reply_markup"), "url") {
+							t.Error("incorrect frame, missing join buttons or early conversion")
+						}
+						if tc.media != "" {
+							var m struct {
+								Type, Media, Caption string
+								ParseMode            string `json:"parse_mode"`
+							}
+							if err := json.Unmarshal([]byte(r.FormValue("media")), &m); err != nil || m.Type != tc.media || m.Media != "fixture" || m.Caption == "" || m.ParseMode != "HTML" {
+								t.Errorf("wrong media %s: %v", r.FormValue("media"), err)
+							}
+						} else if r.FormValue("text") == "" || r.FormValue("parse_mode") != "HTML" {
+							t.Error("missing text prompt")
+						}
+						prompts.Add(1)
+						io.WriteString(w, `{"ok":true,"result":{"message_id":8,"chat":{"id":15,"type":"private"}}}`)
+						return
+					}
+
 					if !strings.Contains(r.FormValue("text"), "LAST") && !strings.Contains(r.FormValue("text"), "FIRST") {
 						t.Error("unexpected frame")
 					}
@@ -214,7 +252,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						return
 					}
 					status := "member"
-					if blocked && tc.name != "membership-error" && r.FormValue("chat_id") == "@OtherChannel" {
+					if blocked && tc.name != "membership-error" && (tc.media != "" || r.FormValue("chat_id") == "@OtherChannel") {
 						status = "left"
 					}
 					fmt.Fprintf(w, `{"ok":true,"result":{"status":%q,"user":{"id":15,"first_name":"test"}}}`, status)
@@ -234,11 +272,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						if (requireRound && edits.Load() < 1) || !strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
 							t.Error("missing verification panel or minimum round")
 						}
-						if prompts.Add(1) == 1 {
-							close(promptSend)
-						}
+						prompts.Add(1)
 						if animated {
-							wait(frameDelete, "animation delete")
+							t.Error("sent a separate post instead of editing frame")
 						}
 					} else if !noDelivery {
 						notices.Add(1)
@@ -248,6 +284,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 					}
 				case "deleteMessage":
 					if retry && r.FormValue("message_id") == "7" {
+						oldDeletes.Add(1)
 						if (blocked && prompts.Load() != 1) || (!blocked && notices.Load() != 1) {
 							t.Error("deleted old prompt before replacement or delivery")
 						}
@@ -257,7 +294,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 							close(frameDelete)
 						}
 						if blocked {
-							wait(promptSend, "force sub send")
+							t.Error("deleted converted prompt")
 						} else {
 							wait(lookup, "file lookup")
 							if tc.on {
@@ -294,6 +331,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			cl.DefaultRequestOpts = &gotgbot.RequestOpts{APIURL: srv.URL}
 			bot := &gotgbot.Bot{User: gotgbot.User{Id: 1, Username: "FixtureBot"}, Token: "1:TEST", BotClient: cl}
 			msg := &gotgbot.Message{From: &gotgbot.User{Id: 15}, Chat: gotgbot.Chat{Id: 15, Type: "private"}, MessageId: 7, Text: "/start AbC1234abcdefghijklmno"}
+			if tc.name == "plain-start" {
+				msg.Text = "/start"
+			}
 			var pages CommandPages
 			key := fsm.Key{ChatID: 15, UserID: 15}
 			if tc.name == "A3" {
@@ -307,9 +347,12 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				if err := pages.HandleForceJoinCheck(bot, &ext.Context{Update: &gotgbot.Update{CallbackQuery: q}}, cfg, db); err != nil {
 					t.Fatal(err)
 				}
+				if oldDeletes.Load() != 1 {
+					t.Errorf("old post deletes=%d", oldDeletes.Load())
+				}
 				tracked := pages.pages[key]
 				wantPost := int64(100)
-				if tc.poster {
+				if animated {
 					wantPost = 8
 				}
 				if (blocked && (len(tracked) != 1 || tracked[0] != wantPost)) || (!blocked && len(tracked) > 0) {
@@ -320,6 +363,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				local, finish := pages.Begin(bot, msg, store, "start")
 				err := HandleStartCommand(local, &ext.Context{EffectiveMessage: msg}, cfg, db, store)
 				finish()
+				if blocked && animated && fmt.Sprint(pages.pages[key]) != "[8]" {
+					t.Errorf("wrong tracked post %v", pages.pages[key])
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -345,7 +391,7 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				}
 			}
 			wantCleanup := int32(0)
-			if animated && !(tc.poster && blocked) {
+			if animated && !blocked {
 				wantCleanup = 1
 			}
 			if tc.gated && ((requireRound && edits.Load() < 1) || cleaned.Load() != wantCleanup || members.Load() != 2 || started.Load() != participants) {

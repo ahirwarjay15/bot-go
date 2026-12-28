@@ -8,7 +8,6 @@ import (
 	"html"
 	"log/slog"
 	"math/rand/v2"
-	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"slices"
@@ -1428,28 +1427,57 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 	if animEnabled && animMode == "poster" && animPost != nil {
 		return true, editForceJoinPost(bot, animPost, rendered, markup)
 	}
-	post := replaceGateFrame(bot, user.Id, sepAnimID, cfg, selectedMedia, rendered, markup)
-	return true, post != nil
+	postID := replaceGateFrame(bot, user.Id, sepAnimID, cfg, selectedMedia, rendered, markup)
+	return true, postID > 0
 }
 
-func replaceGateFrame(bot *gotgbot.Bot, userID, frameID int64, cfg bson.M, media *ForceJoinMedia, text string, markup *gotgbot.InlineKeyboardMarkup) *gotgbot.Message {
+// Turn the final message-mode frame into the prompt. The frame is already
+// tracked by /start, and a retry must keep its old prompt until this succeeds.
+func replaceGateFrame(bot *gotgbot.Bot, userID, frameID int64, cfg bson.M, media *ForceJoinMedia, text string, markup *gotgbot.InlineKeyboardMarkup) int64 {
 	ctx := services.CustomContent(context.Background())
-	if frameID <= 0 {
-		return sendForceJoinPost(ctx, bot, userID, cfg, media, text, markup)
-	}
-	// Start cleanup on the first successful HTTP write, before the response.
-	// Retries and media fallback may write again for this same replacement.
-	var tasks sync.WaitGroup
-	remove := sync.OnceFunc(func() { deleteGateFrame(&tasks, bot, userID, frameID) })
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			remove()
+	if frameID > 0 {
+		err := editGateFrame(ctx, bot, userID, frameID, media, text, markup)
+		if err == nil {
+			return frameID
 		}
-	}})
-	post := sendForceJoinPost(ctx, bot, userID, cfg, media, text, markup)
-	remove() // Also clean up on early errors or transports without tracing.
-	tasks.Wait()
-	return post
+		if c, ok := bot.BotClient.(*commandClient); ok && c.chat == userID {
+			c.forgetGateFrame(frameID)
+		}
+		// Only a confirmed missing target is safe to replace with a fresh send.
+		if !services.IsTelegramBadRequest(err) || !strings.Contains(strings.ToLower(err.Error()), "message to edit not found") {
+			return 0
+		}
+	}
+	if post := sendForceJoinPost(ctx, bot, userID, cfg, media, text, markup); post != nil {
+		return post.MessageId
+	}
+	return 0
+}
+
+func editGateFrame(ctx context.Context, bot *gotgbot.Bot, chatID, id int64, media *ForceJoinMedia, text string, markup *gotgbot.InlineKeyboardMarkup) error {
+	var keyboard gotgbot.InlineKeyboardMarkup
+	if markup != nil {
+		keyboard = *markup
+	}
+	if media != nil {
+		file := gotgbot.InputFileByID(media.FileID)
+		var input gotgbot.InputMedia
+		switch media.Type {
+		case "photo":
+			input = gotgbot.InputMediaPhoto{Media: file, Caption: text, ParseMode: "HTML"}
+		case "animation":
+			input = gotgbot.InputMediaAnimation{Media: file, Caption: text, ParseMode: "HTML"}
+		}
+		if input != nil {
+			_, _, err := bot.EditMessageMediaWithContext(ctx, input, &gotgbot.EditMessageMediaOpts{ChatId: chatID, MessageId: id, ReplyMarkup: keyboard})
+			if err == nil || !services.IsTelegramBadRequest(err) || strings.Contains(strings.ToLower(err.Error()), "message to edit not found") {
+				return err
+			}
+			// A rejected file or overlong caption can still use the same text frame.
+		}
+	}
+	_, _, err := bot.EditMessageTextWithContext(ctx, &gotgbot.EditMessageTextOpts{Text: text, ChatId: chatID, MessageId: id, ParseMode: "HTML", LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: keyboard})
+	return err
 }
 
 func cleanupPreviousFileCollection(bot *gotgbot.Bot, store *fsm.MemoryStorage, chatID, userID int64) {
@@ -2007,12 +2035,8 @@ func (pages *CommandPages) HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context
 			}
 			return nil
 		}
-		newPost := replaceGateFrame(b, userID, sepAnimID, forceCfg, selectedMedia, rendered, markup)
-		if newPost != nil {
-			if animPost != nil && animPost.MessageId != newPost.MessageId {
-				safeDeleteMessage(b, userID, animPost.MessageId)
-			}
-			retireOld(newPost.MessageId)
+		if next := replaceGateFrame(b, userID, sepAnimID, forceCfg, selectedMedia, rendered, markup); next > 0 {
+			retireOld(next)
 		}
 		return nil
 	}

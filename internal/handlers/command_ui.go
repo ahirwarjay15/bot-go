@@ -150,6 +150,18 @@ func (pages *CommandPages) Begin(bot *gotgbot.Bot, msg *gotgbot.Message, store *
 	}
 }
 
+// Only a usable Force Sub post should replace the previous command page.
+func (c *commandClient) forgetGateFrame(id int64) {
+	c.mu.Lock()
+	if i := slices.Index(c.fresh, id); i >= 0 {
+		c.fresh = slices.Delete(c.fresh, i, i+1)
+		if len(c.fresh) == 0 {
+			c.confirmed = false
+		}
+	}
+	c.mu.Unlock()
+}
+
 // A temporary gate frame must be deleted immediately, outside the end-of-command
 // batch. Forget only that frame so it cannot become the next command's old UI.
 func deleteGateFrame(tasks *sync.WaitGroup, bot *gotgbot.Bot, chatID, id int64) {
@@ -157,14 +169,7 @@ func deleteGateFrame(tasks *sync.WaitGroup, bot *gotgbot.Bot, chatID, id int64) 
 		return
 	}
 	if c, ok := bot.BotClient.(*commandClient); ok && c.chat == chatID {
-		c.mu.Lock()
-		if i := slices.Index(c.fresh, id); i >= 0 {
-			c.fresh = slices.Delete(c.fresh, i, i+1)
-			if len(c.fresh) == 0 {
-				c.confirmed = false
-			}
-		}
-		c.mu.Unlock()
+		c.forgetGateFrame(id)
 		direct := *bot
 		direct.BotClient = c.BotClient
 		bot = &direct

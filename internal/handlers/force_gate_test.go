@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptrace"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -112,50 +112,45 @@ func TestMessageGateRounds(t *testing.T) {
 
 type replacementClient struct {
 	gotgbot.BotClient
-	written   atomic.Bool
-	deletions atomic.Int32
-	deleted   chan struct{}
+	calls   []string
+	failure error
 }
 
-func (c *replacementClient) RequestWithContext(ctx context.Context, _ string, method string, params map[string]any, _ *gotgbot.RequestOpts) (json.RawMessage, error) {
-	if method == "deleteMessage" {
-		if !c.written.Load() || params["message_id"] != int64(8) {
-			return nil, fmt.Errorf("early or incorrect delete")
-		}
-		if c.deletions.Add(1) == 1 {
-			close(c.deleted)
-		}
-		return json.RawMessage("true"), nil
+func (c *replacementClient) RequestWithContext(_ context.Context, _ string, method string, params map[string]any, _ *gotgbot.RequestOpts) (json.RawMessage, error) {
+	c.calls = append(c.calls, method)
+	if params["chat_id"] != int64(7) {
+		return nil, fmt.Errorf("wrong chat")
 	}
-	trace := httptrace.ContextClientTrace(ctx)
-	if trace == nil || trace.WroteRequest == nil {
-		return nil, fmt.Errorf("missing send trace")
+	if method == "sendPhoto" {
+		return json.RawMessage(`{"message_id":9,"chat":{"id":7,"type":"private"}}`), nil
 	}
-	trace.WroteRequest(httptrace.WroteRequestInfo{Err: fmt.Errorf("failed write")})
-	c.written.Store(true)
-	trace.WroteRequest(httptrace.WroteRequestInfo{})
-	trace.WroteRequest(httptrace.WroteRequestInfo{})
-	// Hold the response until the delete is received.
-	select {
-	case <-c.deleted:
-	case <-time.After(time.Second):
-		return nil, fmt.Errorf("delete waited for response")
+	if params["message_id"] != int64(8) {
+		return nil, fmt.Errorf("wrong frame")
 	}
-	return json.RawMessage(`{"message_id":9,"chat":{"id":7,"type":"private"}}`), nil
+	if method == "editMessageMedia" && c.failure != nil {
+		return nil, c.failure
+	}
+	return json.RawMessage(`{"message_id":8,"chat":{"id":7,"type":"private"}}`), nil
 }
 
-func TestGateReplacementOrder(t *testing.T) {
-	for _, kind := range []string{"text", "photo", "animation"} {
-		t.Run(kind, func(t *testing.T) {
-			c := &replacementClient{deleted: make(chan struct{})}
-			bot := &gotgbot.Bot{BotClient: c}
-			var media *ForceJoinMedia
-			if kind != "text" {
-				media = &ForceJoinMedia{Type: kind, FileID: "fixture"}
-			}
-			post := replaceGateFrame(bot, 7, 8, nil, media, "Join", nil)
-			if post == nil || post.MessageId != 9 || c.deletions.Load() != 1 {
-				t.Fatalf("post=%v deletes=%d", post, c.deletions.Load())
+func TestGateReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		wantID  int64
+		want    []string
+	}{
+		{"photo", nil, 8, []string{"editMessageMedia"}},
+		{"rejected file", &gotgbot.TelegramError{Code: 400, Description: "Bad Request: wrong file identifier"}, 8, []string{"editMessageMedia", "editMessageText"}},
+		{"missing frame", &gotgbot.TelegramError{Code: 400, Description: "Bad Request: message to edit not found"}, 9, []string{"editMessageMedia", "sendPhoto"}},
+		{"unknown result", context.DeadlineExceeded, 0, []string{"editMessageMedia"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &replacementClient{failure: tc.failure}
+			client := &commandClient{BotClient: c, chat: 7, fresh: []int64{8}, confirmed: true}
+			id := replaceGateFrame(&gotgbot.Bot{BotClient: client}, 7, 8, nil, &ForceJoinMedia{Type: "photo", FileID: "fixture"}, "Join", nil)
+			if id != tc.wantID || !slices.Equal(c.calls, tc.want) || client.confirmed != (id > 0) || (id > 0 && !slices.Equal(client.fresh, []int64{id})) {
+				t.Fatalf("id=%d calls=%v confirmed=%t tracked=%v", id, c.calls, client.confirmed, client.fresh)
 			}
 		})
 	}
