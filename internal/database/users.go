@@ -120,12 +120,14 @@ func LoadBannedUserCache(ctx context.Context, db *mongo.Database) (int, error) {
 	return count, nil
 }
 
+func indexedUser(id int64) bson.M { return bson.M{"_id": id} }
+
 func addActiveUser(ctx context.Context, db *mongo.Database, userID int64) error {
 	if userID <= 0 {
 		return fmt.Errorf("invalid user ID")
 	}
-	_, err := db.Collection("users").UpdateOne(ctx, bson.M{"_id": userID},
-		bson.M{"$setOnInsert": bson.M{"_id": userID}}, options.UpdateOne().SetUpsert(true))
+	_, err := db.Collection("users").UpdateOne(ctx, indexedUser(userID),
+		bson.M{"$setOnInsert": indexedUser(userID)}, options.UpdateOne().SetUpsert(true))
 	return err
 }
 

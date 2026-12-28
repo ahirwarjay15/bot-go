@@ -132,7 +132,7 @@ func PrepareIndexedUsers(ctx context.Context, db *mongo.Database, leaseID, owner
 		if expected[id] {
 			continue
 		}
-		batch = append(batch, bson.M{"_id": id})
+		batch = append(batch, indexedUser(id))
 		if len(batch) == cap(batch) {
 			if err := flush(); err != nil {
 				return err
