@@ -31,7 +31,21 @@ func TestLocalBlinkDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name                                      string
 		owner, on, missing, blocked, retry, gated bool
+		single, poster, disabled                  bool
 	}{
+		{name: "A2", gated: true, disabled: true, on: true},
+		{name: "A9", gated: true, poster: true, blocked: true, on: true},
+		{name: "B1", gated: true, disabled: true, on: true, retry: true},
+		{name: "B2", gated: true, disabled: true, blocked: true, on: true, retry: true},
+		{name: "B4", gated: true, single: true, blocked: true, on: true, retry: true},
+		{name: "B8", gated: true, poster: true, blocked: true, on: true, retry: true},
+		{name: "A3", gated: true, blocked: true, disabled: true, on: true},
+		{name: "A4", gated: true, single: true, on: true},
+		{name: "A5", gated: true, single: true, blocked: true, on: true},
+		{name: "A8", gated: true, poster: true, on: true},
+		{name: "B3", gated: true, single: true, on: true, retry: true},
+		{name: "B7", gated: true, poster: true, on: true, retry: true},
+		{name: "B7-off", gated: true, poster: true, retry: true},
 		{name: "public", on: true},
 		{name: "owner", owner: true, on: true},
 		{name: "off"},
@@ -47,6 +61,13 @@ func TestLocalBlinkDelivery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			blocked, retry := tc.blocked, tc.retry
 			noDelivery := blocked || tc.missing
+			animated := tc.gated && !tc.disabled
+			multi := animated && !tc.single && !tc.poster
+			frameDelete, promptSend := make(chan struct{}), make(chan struct{})
+			participants := int32(4)
+			if tc.disabled {
+				participants = 3
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			lookup, send, remove, copyStarted := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -62,13 +83,13 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			var started, members, edits, cleaned, prompts atomic.Int32
 			allStarted := make(chan struct{})
 			arrive := func() {
-				if started.Add(1) == 4 {
+				if started.Add(1) == participants {
 					close(allStarted)
 				}
 				wait(allStarted, "parallel verification")
 			}
 			checkAccess := func() {
-				if tc.gated && (blocked || members.Load() != 2 || cleaned.Load() != 1) {
+				if tc.gated && (blocked || members.Load() != 2 || (multi && edits.Load() == 0)) {
 					t.Error("premature blink or file lookup")
 				}
 			}
@@ -86,6 +107,9 @@ func TestLocalBlinkDelivery(t *testing.T) {
 					checkAccess()
 					if reads.Add(1) == 1 {
 						close(lookup)
+						if animated {
+							wait(frameDelete, "frame delete")
+						}
 						if tc.on {
 							wait(send, "send")
 						}
@@ -119,10 +143,19 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				if tc.on {
 					anim["file_animation_text"] = "BLINK"
 				}
-				if tc.gated {
+				if animated {
 					anim["mode"] = "message"
 					anim["frames"] = bson.A{"FIRST", "LAST"}
 					anim["speed"] = 0.2
+					if tc.single {
+						anim["frames"] = bson.A{"FIRST"}
+					}
+					if tc.poster {
+						anim["mode"] = "poster"
+						if err := PatchSetting(ctx, db.DB, "force_join", bson.M{"poster_photo_id": "photo"}, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
 				if err := PatchSetting(ctx, db.DB, "animation", anim, nil); err != nil {
 					t.Fatal(err)
@@ -132,9 +165,32 @@ func TestLocalBlinkDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			settings.Store(0)
+			var batches atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				id := 100
 				switch path.Base(r.URL.Path) {
+				case "deleteMessages":
+					batches.Add(1)
+					ids := r.FormValue("message_ids")
+					if tc.name == "A3" {
+						if prompts.Load() != 1 || ids != "[7,6]" {
+							t.Errorf("A3 expected command + old post after replacement, got %s", ids)
+						}
+					} else if ids != "[7]" {
+						t.Errorf("unexpected cleanup %s", ids)
+					}
+					io.WriteString(w, `{"ok":true,"result":true}`)
+					return
+				case "sendPhoto":
+					arrive()
+					io.WriteString(w, `{"ok":true,"result":{"message_id":8,"chat":{"id":15,"type":"private"},"photo":[{"file_id":"photo"}]}}`)
+					return
+				case "editMessageCaption":
+					if strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
+						prompts.Add(1)
+					}
+					io.WriteString(w, `{"ok":true,"result":true}`)
+					return
 				case "editMessageText":
 					if !strings.Contains(r.FormValue("text"), "LAST") && !strings.Contains(r.FormValue("text"), "FIRST") {
 						t.Error("unexpected frame")
@@ -175,10 +231,15 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						wait(lookup, "lookup")
 						id = 9
 					} else if blocked {
-						if edits.Load() < 1 || !strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
+						if (multi && edits.Load() < 1) || !strings.Contains(r.FormValue("reply_markup"), "forcejoin:check:") {
 							t.Error("missing verification panel or minimum round")
 						}
-						prompts.Add(1)
+						if prompts.Add(1) == 1 {
+							close(promptSend)
+						}
+						if animated {
+							wait(frameDelete, "animation delete")
+						}
 					} else if !noDelivery {
 						notices.Add(1)
 						if copies.Load() != 2 {
@@ -186,8 +247,23 @@ func TestLocalBlinkDelivery(t *testing.T) {
 						}
 					}
 				case "deleteMessage":
+					if retry && r.FormValue("message_id") == "7" {
+						if (blocked && prompts.Load() != 1) || (!blocked && notices.Load() != 1) {
+							t.Error("deleted old prompt before replacement or delivery")
+						}
+					}
 					if r.FormValue("message_id") == "8" {
-						cleaned.Add(1)
+						if cleaned.Add(1) == 1 {
+							close(frameDelete)
+						}
+						if blocked {
+							wait(promptSend, "force sub send")
+						} else {
+							wait(lookup, "file lookup")
+							if tc.on {
+								wait(send, "blink")
+							}
+						}
 					}
 					if r.FormValue("message_id") == "9" {
 						if deletes.Add(1) == 1 {
@@ -218,15 +294,38 @@ func TestLocalBlinkDelivery(t *testing.T) {
 			cl.DefaultRequestOpts = &gotgbot.RequestOpts{APIURL: srv.URL}
 			bot := &gotgbot.Bot{User: gotgbot.User{Id: 1, Username: "FixtureBot"}, Token: "1:TEST", BotClient: cl}
 			msg := &gotgbot.Message{From: &gotgbot.User{Id: 15}, Chat: gotgbot.Chat{Id: 15, Type: "private"}, MessageId: 7, Text: "/start AbC1234abcdefghijklmno"}
+			var pages CommandPages
+			key := fsm.Key{ChatID: 15, UserID: 15}
+			if tc.name == "A3" {
+				pages.pages = map[fsm.Key][]int64{key: {6}}
+			}
 			if retry {
+				pages.pages = map[fsm.Key][]int64{key: {7}}
 				data := "forcejoin:check:AbC1234abcdefghijklmno"
 				msg.ReplyMarkup = &gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: "Retry", CallbackData: data}}}}
 				q := &gotgbot.CallbackQuery{Id: "test", From: *msg.From, Data: data, Message: msg}
-				if err := HandleForceJoinCheck(bot, &ext.Context{Update: &gotgbot.Update{CallbackQuery: q}}, cfg, db); err != nil {
+				if err := pages.HandleForceJoinCheck(bot, &ext.Context{Update: &gotgbot.Update{CallbackQuery: q}}, cfg, db); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := HandleStartCommand(bot, &ext.Context{EffectiveMessage: msg}, cfg, db, fsm.NewMemoryStorage()); err != nil {
-				t.Fatal(err)
+				tracked := pages.pages[key]
+				wantPost := int64(100)
+				if tc.poster {
+					wantPost = 8
+				}
+				if (blocked && (len(tracked) != 1 || tracked[0] != wantPost)) || (!blocked && len(tracked) > 0) {
+					t.Errorf("stale page %v", tracked)
+				}
+			} else {
+				store := fsm.NewMemoryStorage()
+				local, finish := pages.Begin(bot, msg, store, "start")
+				err := HandleStartCommand(local, &ext.Context{EffectiveMessage: msg}, cfg, db, store)
+				finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if batches.Load() != 1 {
+					t.Errorf("cleanup batches %d", batches.Load())
+				}
 			}
 			wantBlink, wantSettings, wantCopies, wantNotices := int32(0), int32(2), int32(2), int32(1)
 			if tc.on {
@@ -245,7 +344,11 @@ func TestLocalBlinkDelivery(t *testing.T) {
 					t.Error("missing force sub prompt")
 				}
 			}
-			if tc.gated && (edits.Load() < 1 || cleaned.Load() != 1 || members.Load() != 2 || started.Load() != 4) {
+			wantCleanup := int32(0)
+			if animated && !(tc.poster && blocked) {
+				wantCleanup = 1
+			}
+			if tc.gated && ((multi && edits.Load() < 1) || cleaned.Load() != wantCleanup || members.Load() != 2 || started.Load() != participants) {
 				t.Errorf("edits=%d cleanup=%d members=%d started=%d", edits.Load(), cleaned.Load(), members.Load(), started.Load())
 			}
 			if reads.Load() != wantReads || settings.Load() != wantSettings || sends.Load() != wantBlink || deletes.Load() != wantBlink || copies.Load() != wantCopies || notices.Load() != wantNotices {

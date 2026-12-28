@@ -1300,7 +1300,7 @@ func GateOrPrompt(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, p
 		return false, false
 	}
 
-	return checkGate(ctx, bot, msg, payload, settings, db, verifyButton, readGate(ctx, db.DB))
+	return checkGate(ctx, bot, msg, payload, settings, db, verifyButton, readGate(ctx, db.DB), nil)
 }
 
 type gateSnapshot struct {
@@ -1354,7 +1354,7 @@ func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Databa
 	return missing, animPost
 }
 
-func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool, gate gateSnapshot) (blocked, responded bool) {
+func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool, gate gateSnapshot, deliveryTasks *sync.WaitGroup) (blocked, responded bool) {
 	user := msg.From
 	cfg, animCfg, channelConfigs, gateErr := gate.force, gate.animation, gate.channels, gate.err
 	if gateErr != nil {
@@ -1374,9 +1374,14 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 
 	missing, animPost := verifyWithAnimation(ctx, bot, db.DB, user.Id, payload, msg, channels, channelConfigs, animCfg, selectedMedia)
 	if len(missing) == 0 {
-		safeDeleteMessage(bot, user.Id, cancelGateAnimation(bot, user.Id, payload, false))
+		frameID := cancelGateAnimation(bot, user.Id, payload, false)
 		if animPost != nil {
-			_, _ = bot.DeleteMessage(user.Id, animPost.MessageId, nil)
+			frameID = animPost.MessageId
+		}
+		if deliveryTasks != nil {
+			deleteGateFrame(deliveryTasks, bot, user.Id, frameID)
+		} else {
+			safeDeleteMessage(bot, user.Id, frameID)
 		}
 		return false, false
 	}
@@ -1398,11 +1403,23 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 	if animEnabled && animMode == "poster" && animPost != nil {
 		return true, editForceJoinPost(bot, animPost, rendered, markup)
 	}
+	if deliveryTasks != nil && sepAnimID > 0 {
+		post := replaceGateFrame(bot, user.Id, sepAnimID, cfg, selectedMedia, rendered, markup)
+		return true, post != nil
+	}
 	post := sendForceJoinPost(bot, user.Id, cfg, selectedMedia, rendered, markup)
 	if sepAnimID > 0 {
 		_, _ = bot.DeleteMessage(user.Id, sepAnimID, nil)
 	}
 	return true, post != nil
+}
+
+func replaceGateFrame(bot *gotgbot.Bot, userID, frameID int64, cfg bson.M, media *ForceJoinMedia, text string, markup *gotgbot.InlineKeyboardMarkup) *gotgbot.Message {
+	var tasks sync.WaitGroup
+	deleteGateFrame(&tasks, bot, userID, frameID)
+	post := sendForceJoinPost(bot, userID, cfg, media, text, markup)
+	tasks.Wait()
+	return post
 }
 
 func cleanupPreviousFileCollection(bot *gotgbot.Bot, store *fsm.MemoryStorage, chatID, userID int64) {
@@ -1488,7 +1505,9 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 				}
 			} else {
 				gate := readGate(bg, db.DB)
-				if blocked, responded := checkGate(bg, b, msg, payload, settings, db, true, gate); blocked {
+				var deliveryTasks sync.WaitGroup
+				defer deliveryTasks.Wait()
+				if blocked, responded := checkGate(bg, b, msg, payload, settings, db, true, gate, &deliveryTasks); blocked {
 					if !responded {
 						return nil
 					}
@@ -1851,6 +1870,10 @@ func HandleForceJoinRepair(b *gotgbot.Bot, ctx *ext.Context, db *database.Databa
 }
 
 func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database) error {
+	return (*CommandPages)(nil).HandleForceJoinCheck(b, ctx, settings, db)
+}
+
+func (pages *CommandPages) HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Settings, db *database.Database) error {
 	q := ctx.CallbackQuery
 	if q == nil {
 		return nil
@@ -1932,6 +1955,13 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	}
 	missing, animPost := verifyWithAnimation(bg, b, db.DB, userID, payload, oldPost, channels, channelConfigs, animCfg, selectedMedia)
 
+	retireOld := func(next int64) {
+		if oldPost != nil && oldPost.MessageId != next {
+			pages.replaceGatePost(userID, oldPost.MessageId, next)
+			safeDeleteMessage(b, userID, oldPost.MessageId)
+		}
+	}
+
 	if len(missing) > 0 {
 		markup := buildForceJoinMarkup(bg, db.DB, missing, channelConfigs, forceCfg, payload, true, "♻️ 𝐕ᴇʀɪғʏ 𝐀ɢᴀɪɴ")
 		me, _ := services.GetBotIdentity(b)
@@ -1945,49 +1975,26 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		sepAnimID := cancelGateAnimation(b, userID, payload, animMode != "message")
 
 		if animEnabled && animMode == "poster" && animPost != nil {
-			if editForceJoinPost(b, animPost, rendered, markup) && oldPost != nil && oldPost.MessageId != animPost.MessageId {
-				_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
+			if editForceJoinPost(b, animPost, rendered, markup) {
+				retireOld(animPost.MessageId)
 			}
 			return nil
 		}
-		if animEnabled && animMode == "message" {
-			var newPost *gotgbot.Message
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				newPost = sendForceJoinPost(b, userID, forceCfg, selectedMedia, rendered, markup)
-			}()
-			go func() {
-				defer wg.Done()
-				if sepAnimID > 0 {
-					_, _ = b.DeleteMessage(userID, sepAnimID, nil)
-				}
-			}()
-			wg.Wait()
-			if oldPost != nil && newPost != nil && oldPost.MessageId != newPost.MessageId {
-				_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
+		newPost := replaceGateFrame(b, userID, sepAnimID, forceCfg, selectedMedia, rendered, markup)
+		if newPost != nil {
+			if animPost != nil && animPost.MessageId != newPost.MessageId {
+				safeDeleteMessage(b, userID, animPost.MessageId)
 			}
-			return nil
-		}
-
-		newPost := sendForceJoinPost(b, userID, forceCfg, selectedMedia, rendered, markup)
-		if animPost != nil && newPost != nil && (animPost.MessageId != newPost.MessageId) {
-			_, _ = b.DeleteMessage(userID, animPost.MessageId, nil)
-		}
-		if sepAnimID > 0 {
-			_, _ = b.DeleteMessage(userID, sepAnimID, nil)
-		}
-		if oldPost != nil && newPost != nil && oldPost.MessageId != newPost.MessageId {
-			_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
+			retireOld(newPost.MessageId)
 		}
 		return nil
 	}
 
-	safeDeleteMessage(b, userID, cancelGateAnimation(b, userID, payload, false))
+	frameID := cancelGateAnimation(b, userID, payload, false)
 	if animPost != nil && (oldPost == nil || animPost.MessageId != oldPost.MessageId) {
-		_, _ = b.DeleteMessage(userID, animPost.MessageId, nil)
+		frameID = animPost.MessageId
 	}
+	deleteGateFrame(&sideTasks, b, userID, frameID)
 
 	repo := database.NewFileRepository(db.DB)
 	var record bson.M
@@ -2005,9 +2012,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		}
 	}
 	if record == nil {
-		if oldPost != nil {
-			_, _ = b.DeleteMessage(userID, oldPost.MessageId, nil)
-		}
+		retireOld(0)
 		_, _ = b.SendMessage(userID, "<i>This link is invalid or has expired.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return nil
 	}
@@ -2029,8 +2034,8 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 		slog.Error("Delivery checkpoint failed", "err", finishErr)
 	}
-	if sent > 0 && oldPost != nil {
-		safeDeleteMessage(b, userID, oldPost.MessageId)
+	if sent > 0 {
+		retireOld(0)
 	}
 	if err != nil {
 		if services.IsTelegramAPIError(err) {

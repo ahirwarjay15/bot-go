@@ -149,3 +149,46 @@ func (pages *CommandPages) Begin(bot *gotgbot.Bot, msg *gotgbot.Message, store *
 		_ = services.DeleteScheduledMessages(context.Background(), bot, key.ChatID, ids)
 	}
 }
+
+// A temporary gate frame must be deleted immediately, outside the end-of-command
+// batch. Forget only that frame so it cannot become the next command's old UI.
+func deleteGateFrame(tasks *sync.WaitGroup, bot *gotgbot.Bot, chatID, id int64) {
+	if id <= 0 {
+		return
+	}
+	if c, ok := bot.BotClient.(*commandClient); ok && c.chat == chatID {
+		c.mu.Lock()
+		if i := slices.Index(c.fresh, id); i >= 0 {
+			c.fresh = slices.Delete(c.fresh, i, i+1)
+			if len(c.fresh) == 0 {
+				c.confirmed = false
+			}
+		}
+		c.mu.Unlock()
+		direct := *bot
+		direct.BotClient = c.BotClient
+		bot = &direct
+	}
+	tasks.Go(func() { safeDeleteMessage(bot, chatID, id) })
+}
+
+// A Verify callback can replace the prompt between two /start commands.
+// Only advance an exact match, never overwrite a newer page.
+func (pages *CommandPages) replaceGatePost(userID, oldID, newID int64) {
+	if pages == nil || oldID <= 0 {
+		return
+	}
+	key := fsm.Key{ChatID: userID, UserID: userID}
+	pages.mu.Lock()
+	defer pages.mu.Unlock()
+	ids := pages.pages[key]
+	if i := slices.Index(ids, oldID); i >= 0 {
+		if newID > 0 {
+			ids[i] = newID
+		} else if len(ids) == 1 {
+			delete(pages.pages, key)
+		} else {
+			pages.pages[key] = slices.Delete(ids, i, i+1)
+		}
+	}
+}

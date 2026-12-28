@@ -274,6 +274,7 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		return bothandlers.HandleChatMember(b, ctx, db)
 	}), 0)
 
+	var pages bothandlers.CommandPages
 	// Group 1: Callback queries
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("anime:"), func(b *gotgbot.Bot, ctx *ext.Context) error {
 		if q := ctx.CallbackQuery; q != nil && services.IsOwner(q.From.Id, settings) {
@@ -294,7 +295,7 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		return bothandlers.HandleForceJoinRepair(b, ctx, db)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("forcejoin:check:"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
-		return bothandlers.HandleForceJoinCheck(b, ctx, settings, db)
+		return pages.HandleForceJoinCheck(b, ctx, settings, db)
 	})), 1)
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.Prefix("file:"), guardNonAnime(func(b *gotgbot.Bot, ctx *ext.Context) error {
 		if q := ctx.CallbackQuery; q != nil && services.IsOwner(q.From.Id, settings) {
@@ -335,7 +336,6 @@ func buildDispatcher(settings *config.Settings, db *database.Database, store *fs
 		2,
 	)
 
-	var pages bothandlers.CommandPages
 	// Group 2: Unified message router preserving Python router order:
 	// start -> file -> anime -> batch -> admin -> settings -> broadcast -> shortener -> misc
 	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, func(b *gotgbot.Bot, ctx *ext.Context) error {
