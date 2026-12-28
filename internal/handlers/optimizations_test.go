@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -11,10 +12,13 @@ import (
 
 type optimizationRecorder struct {
 	uiRecorder
+	mu           sync.Mutex
 	kind, status string
 }
 
 func (r *optimizationRecorder) RequestWithContext(ctx context.Context, token, method string, p map[string]any, o *gotgbot.RequestOpts) (json.RawMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	raw, err := r.uiRecorder.RequestWithContext(ctx, token, method, p, o)
 	if err != nil {
 		return nil, err
@@ -25,7 +29,12 @@ func (r *optimizationRecorder) RequestWithContext(ctx context.Context, token, me
 	case "getChatMember":
 		return json.RawMessage(`{"can_manage_chat":true,"status":"` + r.status + `","user":{"id":7,"first_name":"Test"}}`), nil
 	case "createChatInviteLink":
-		return json.RawMessage(`{"invite_link":"https://t.me/+Example"}`), nil
+		if p["creates_join_request"] == true {
+			return json.RawMessage(`{"invite_link":"https://t.me/+Example","creates_join_request":true}`), nil
+		}
+		return json.RawMessage(`{"invite_link":"https://t.me/+Normal"}`), nil
+	case "revokeChatInviteLink":
+		return json.RawMessage(`{"invite_link":"https://t.me/+Normal","is_revoked":true}`), nil
 	}
 	return raw, nil
 }

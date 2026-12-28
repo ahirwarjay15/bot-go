@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/ahirwarjay15/bot-go/internal/services"
@@ -114,7 +115,7 @@ func selectedChatReference(msg *gotgbot.Message, channel, group int64) string {
 }
 
 // ChatShared filters are client-side. Verify actual rights for every input path.
-func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*gotgbot.ChatFullInfo, error) {
+func resolveSelectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*gotgbot.ChatFullInfo, error) {
 	invalid := errors.New(pickerHelp)
 	ref := selectedChatReference(msg, channel, group)
 	if ref == "" {
@@ -130,13 +131,51 @@ func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*
 	if shared := msg.ChatShared; shared != nil && (shared.RequestId == channel) != (chat.Type == "channel") {
 		return nil, invalid
 	}
-	member, err := b.GetChatMember(chat.Id, msg.From.Id, nil)
+	return chat, nil
+}
+
+func selectedChat(b *gotgbot.Bot, msg *gotgbot.Message, channel, group int64) (*gotgbot.ChatFullInfo, error) {
+	chat, err := resolveSelectedChat(b, msg, channel, group)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPickerAdmin(b, chat.Id, msg.From.Id); err != nil {
+		return nil, err
+	}
+	return chat, nil
+}
+
+func checkPickerAdmin(b *gotgbot.Bot, chatID, userID int64) error {
+	member, err := b.GetChatMember(chatID, userID, nil)
 	if err != nil || member == nil {
-		return nil, errors.New("I could not verify your administrator permissions. Try again.")
+		return errors.New("I could not verify your administrator permissions. Try again.")
 	}
 	rights := member.MergeChatMember()
 	if rights.Status != "creator" && (rights.Status != "administrator" || !rights.CanManageChat) {
-		return nil, errors.New("Choose a chat where you have permission to manage the chat.")
+		return errors.New("Choose a chat where you have permission to manage the chat.")
 	}
-	return chat, nil
+	return nil
+}
+
+// Both checks use the same resolved chat. Neither can authorize a write alone.
+func checkForceJoinAdmins(b *gotgbot.Bot, chat *gotgbot.ChatFullInfo, userID int64) error {
+	var checks sync.WaitGroup
+	var ownerErr error
+	checks.Go(func() { ownerErr = checkPickerAdmin(b, chat.Id, userID) })
+	member, err := b.GetChatMember(chat.Id, b.Id, nil)
+	checks.Wait()
+	if ownerErr != nil {
+		return ownerErr
+	}
+	if err != nil || member == nil {
+		return errors.New("I could not verify my administrator permissions. Try again.")
+	}
+	rights := member.MergeChatMember()
+	if rights.Status != "administrator" && rights.Status != "creator" {
+		return errors.New("Make the bot an administrator and select the chat again.")
+	}
+	if chat.Username == "" && rights.Status != "creator" && !rights.CanInviteUsers {
+		return errors.New("The bot needs permission to create invite links. Enable it and try again.")
+	}
+	return nil
 }

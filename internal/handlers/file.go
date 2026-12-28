@@ -481,7 +481,7 @@ func cleanupLinkInputs(ctx context.Context, b *gotgbot.Bot, owner, chat, keep in
 			ids = append(ids, mid)
 		}
 	}
-	if err := services.DeleteScheduledMessages(ctx, b, owner, ids); err != nil {
+	if err := services.DeleteLinkInputs(ctx, b, owner, ids); err != nil {
 		slog.Warn("Link input cleanup failed", "err", err)
 	}
 }

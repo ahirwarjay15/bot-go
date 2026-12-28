@@ -7,7 +7,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -128,58 +127,20 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		p := store.GetData(chatID, userID)
 		pChatID, okChat := database.ToInt64(p["pending_forcejoin_chat_id"])
 		channelID, _ := p["pending_forcejoin_channel_id"].(string)
-		if !okChat || pChatID == 0 || channelID == "" {
+		if !okChat || pChatID >= 0 || channelID != strconv.FormatInt(pChatID, 10) {
 			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Selection expired. Please add the chat again.", ShowAlert: true})
 			return nil
 		}
-		channels, loadErr := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+		cfg, channels, _, loadErr := loadForceJoinSettings(bg, db.DB, settings)
 		if loadErr != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not load required chats. Please try again.", ShowAlert: true})
 			return loadErr
 		}
-		found := false
-		for _, ch := range channels {
-			if ch == channelID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			channels = append(channels, channelID)
-		}
-		if err := PatchSetting(bg, db.DB, "force_join", bson.M{
-			"channels":          channels,
-			"channels_override": true,
-			"enabled":           len(channels) > 0,
-		}, nil); err != nil {
-			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-			return err
-		}
 		title, _ := p["pending_forcejoin_chat_title"].(string)
-		if title == "" {
-			title = strconv.FormatInt(pChatID, 10)
-		}
-		var chCfg bson.M
-		if err := db.DB.Collection("settings").FindOneAndUpdate(
-			bg,
-			bson.M{"key": "force_join_channel", "channel": channelID},
-			bson.M{"$set": bson.M{
-				"key":                "force_join_channel",
-				"channel":            channelID,
-				"button_url":         nil,
-				"chat_id":            pChatID,
-				"is_private":         true,
-				"channel_title":      title,
-				"chat_type":          p["pending_forcejoin_chat_type"],
-				"mode":               mode,
-				"metadata_cached_at": time.Now().UTC(),
-			}},
-			options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
-		).Decode(&chCfg); err != nil {
-			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-			return err
-		}
-		if !EnsureForceJoinLink(bg, b, db.DB, channelID, chCfg) {
-			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not prepare this invite. Please try again.", ShowAlert: true})
+		kind, _ := p["pending_forcejoin_chat_type"].(string)
+		chat := &gotgbot.ChatFullInfo{Id: pChatID, Type: kind, Title: title}
+		if err := addForceJoinChat(bg, b, db.DB, cfg, channels, chat, mode); err != nil {
+			_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: err.Error(), ShowAlert: true})
 			return nil
 		}
 		RemoveTemporaryPrompts(b, p)

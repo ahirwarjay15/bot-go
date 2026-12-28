@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -226,7 +225,7 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 
-		_, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
+		forceCfg, channels, saved, loadErr := loadForceJoinSettings(bg, db.DB, settings)
 		if loadErr != nil {
 			TrackedAnswer(b, store, chatID, userID, "I could not load required chats. Please try again.", "", nil)
 			return true
@@ -239,23 +238,13 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 				return true
 			}
 		}
-		chat, err := selectedChat(b, msg, 5102, 5101)
+		chat, err := resolveSelectedChat(b, msg, 5102, 5101)
 		if err != nil {
 			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
 			return true
 		}
-		cm, cmErr := b.GetChatMemberWithContext(bg, chat.Id, b.Id, nil)
-		if cmErr != nil || cm == nil {
-			TrackedAnswer(b, store, chatID, userID, "I could not verify my administrator permissions. Try again.", "", nil)
-			return true
-		}
-		mergedCM := cm.MergeChatMember()
-		if mergedCM.Status != "administrator" && mergedCM.Status != "creator" {
-			TrackedAnswer(b, store, chatID, userID, "Make the bot an administrator and select the chat again.", "", nil)
-			return true
-		}
-		if chat.Username == "" && mergedCM.Status != "creator" && !mergedCM.CanInviteUsers {
-			TrackedAnswer(b, store, chatID, userID, "The bot is admin but lacks permission to create an approval-required invite link. Enable invite-link permission and try again.", "", nil)
+		if err := checkForceJoinAdmins(b, chat, userID); err != nil {
+			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
 			return true
 		}
 		dismissReplyKeyboard(b, chatID)
@@ -311,35 +300,10 @@ func HandleSettingsInput(b *gotgbot.Bot, ctx *ext.Context, settings *config.Sett
 			return true
 		}
 
-		channels = append(channels, channelID)
-		if err := PatchSetting(bg, db.DB, "force_join", bson.M{
-			"channels":          channels,
-			"channels_override": true,
-			"enabled":           len(channels) > 0,
-		}, nil); err != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
+		if err := addForceJoinChat(bg, b, db.DB, forceCfg, channels, chat, "normal"); err != nil {
+			TrackedAnswer(b, store, chatID, userID, err.Error(), "", nil)
 			return true
 		}
-		if _, err := db.DB.Collection("settings").UpdateOne(
-			bg,
-			bson.M{"key": "force_join_channel", "channel": channelID},
-			bson.M{"$set": bson.M{
-				"key":                "force_join_channel",
-				"channel":            channelID,
-				"button_url":         "https://t.me/" + chat.Username,
-				"chat_id":            chat.Id,
-				"is_private":         false,
-				"channel_title":      title,
-				"chat_type":          chat.Type,
-				"mode":               "normal",
-				"metadata_cached_at": time.Now().UTC(),
-			}},
-			options.UpdateOne().SetUpsert(true),
-		); err != nil {
-			_, _ = b.SendMessage(msg.Chat.Id, "Could not save settings. Please try again.", nil)
-			return true
-		}
-
 		panChat, _ := database.ToInt64(curData["forcejoin_panel_chat_id"])
 		panMid, _ := database.ToInt64(curData["forcejoin_panel_message_id"])
 		store.Clear(chatID, userID)
