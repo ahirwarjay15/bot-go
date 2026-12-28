@@ -581,23 +581,6 @@ func BuildForceJoinOtherLinkButtons(otherLinks any, missingCount int) []gotgbot.
 	return buttons
 }
 
-func isUnusableInviteErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	for _, term := range []string{
-		"invite link is invalid", "invite link has expired",
-		"invite link was revoked", "invite link is revoked",
-		"already revoked", "already expired",
-	} {
-		if strings.Contains(msg, term) {
-			return true
-		}
-	}
-	return false
-}
-
 func retireLegacyForceJoinLinks(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, channel string) {
 	cur, err := db.Collection("force_join_links").Find(ctx, bson.M{
 		"channel":    channel,
@@ -615,7 +598,7 @@ func retireLegacyForceJoinLinks(ctx context.Context, bot *gotgbot.Bot, db *mongo
 		link, _ := rec["invite_link"].(string)
 		chatID, ok := database.ToInt64(rec["chat_id"])
 		if link != "" && ok && chatID != 0 {
-			if _, revErr := bot.RevokeChatInviteLinkWithContext(ctx, chatID, link, nil); revErr != nil && !isUnusableInviteErr(revErr) {
+			if _, revErr := bot.RevokeChatInviteLinkWithContext(ctx, chatID, link, nil); revErr != nil && !services.IsUnusableInviteError(revErr) {
 				slog.Warn("Could not revoke retired Force Sub invite", "channel", channel, "err", revErr)
 				continue
 			}
@@ -829,75 +812,105 @@ func CleanupExpiredPendingJoinRequests(ctx context.Context, db *mongo.Database) 
 	return res.ModifiedCount, nil
 }
 
-func CleanupPendingJoinRequestsForChannel(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, channel string, knownChatIDs []int64) int {
-	channelKey := strings.TrimSpace(channel)
-	var links []bson.M
-	if cur, err := db.Collection("force_join_links").Find(ctx, bson.M{"channel": channelKey}); err == nil {
-		_ = cur.All(ctx, &links)
-		cur.Close(ctx)
-	}
-	var channelCfg bson.M
-	_ = db.Collection("settings").FindOne(ctx, bson.M{"key": "force_join_channel", "channel": channelKey}).Decode(&channelCfg)
+func isForceJoinInvite(link string) bool {
+	return strings.HasPrefix(link, "https://t.me/+") || strings.HasPrefix(link, "https://t.me/joinchat/")
+}
 
-	chatIDSet := make(map[int64]struct{})
-	for _, cid := range knownChatIDs {
-		if cid != 0 {
-			chatIDSet[cid] = struct{}{}
+// Save the exact old invites before dropping their settings. A transaction
+// retry must never call Telegram or switch to a different chat at the same index.
+func removeForceJoinChat(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, settings *config.Settings, idx int) error {
+	_, channels, saved, err := loadForceJoinSettings(ctx, db, settings)
+	if err != nil || idx < 0 || idx >= len(channels) {
+		return err
+	}
+	channel := channels[idx]
+	fallbackID := savedForceJoinID(channel, saved[channel])
+	if fallbackID == 0 {
+		if chat, err := services.GetChatByRef(ctx, bot, channel); err == nil && chat != nil {
+			fallbackID = chat.Id
 		}
 	}
-	if cid := savedForceJoinID(channelKey, channelCfg); cid != 0 {
-		chatIDSet[cid] = struct{}{}
+	session, err := db.Client().StartSession()
+	if err != nil {
+		return err
 	}
-	for _, link := range links {
-		if cid, ok := database.ToInt64(link["chat_id"]); ok && cid != 0 {
-			chatIDSet[cid] = struct{}{}
+	defer session.EndSession(ctx)
+	_, err = session.WithTransaction(ctx, func(tx context.Context) (any, error) {
+		_, current, configs, err := loadForceJoinSettings(tx, db, settings)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if len(chatIDSet) == 0 {
-		if chat, err := services.GetChatByRef(ctx, bot, channelKey); err == nil && chat != nil {
-			chatIDSet[chat.Id] = struct{}{}
+		previousURL, _ := saved[channel]["button_url"].(string)
+		currentURL, _ := configs[channel]["button_url"].(string)
+		if !slices.Equal(current, channels) || previousURL != currentURL {
+			return nil, fmt.Errorf("force sub chat list changed")
 		}
-	}
-
-	type invitePair struct {
-		chatID int64
-		link   string
-	}
-	pairSet := make(map[invitePair]struct{})
-	for _, link := range links {
-		cid, ok := database.ToInt64(link["chat_id"])
-		inv, _ := link["invite_link"].(string)
-		if ok && cid != 0 && inv != "" {
-			pairSet[invitePair{cid, inv}] = struct{}{}
+		remaining := slices.Delete(current, idx, idx+1)
+		if err := PatchSetting(tx, db, "force_join", bson.M{"channels": remaining, "channels_override": true, "enabled": len(remaining) > 0}, nil); err != nil {
+			return nil, err
 		}
-	}
-	if cfgURL, _ := channelCfg["button_url"].(string); strings.HasPrefix(cfgURL, "https://t.me/+") {
-		for cid := range chatIDSet {
-			pairSet[invitePair{cid, cfgURL}] = struct{}{}
-			break
+		cfg := configs[channel]
+		chatID := savedForceJoinID(channel, cfg)
+		if chatID == 0 {
+			chatID = fallbackID
 		}
-	}
-
-	revokeFailed := false
-	for pair := range pairSet {
-		if _, err := bot.RevokeChatInviteLinkWithContext(ctx, pair.chatID, pair.link, nil); err != nil && !isUnusableInviteErr(err) {
-			revokeFailed = true
-			slog.Warn("Could not revoke removed Force Sub invite; keeping record for retry", "chat_id", pair.chatID, "err", err)
+		filter := bson.M{"channel": channel}
+		cur, err := db.Collection("force_join_links").Find(tx, filter)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if !revokeFailed {
-		_, _ = db.Collection("force_join_links").DeleteMany(ctx, bson.M{"channel": channelKey})
-	}
-	if len(chatIDSet) > 0 {
-		ids := make([]int64, 0, len(chatIDSet))
-		for cid := range chatIDSet {
-			ids = append(ids, cid)
+		var links []bson.M
+		if err := cur.All(tx, &links); err != nil {
+			return nil, err
 		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		_, _ = db.Collection("pending_join_requests").DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}})
-	}
-	_, _ = db.Collection("settings").DeleteOne(ctx, bson.M{"key": "force_join_channel", "channel": channelKey})
-	return len(chatIDSet)
+		targets := make(map[string]int64)
+		ids := make(map[int64]bool)
+		if chatID != 0 {
+			ids[chatID] = true
+		}
+		for _, record := range links {
+			id, _ := database.ToInt64(record["chat_id"])
+			if id == 0 {
+				id = chatID
+			}
+			if id != 0 {
+				ids[id] = true
+			}
+			if link, _ := record["invite_link"].(string); isForceJoinInvite(link) {
+				targets[link] = id
+			}
+		}
+		if url, _ := cfg["button_url"].(string); isForceJoinInvite(url) {
+			if targets[url] == 0 {
+				targets[url] = chatID
+			}
+		}
+		for link, id := range targets {
+			if id == 0 {
+				return nil, fmt.Errorf("missing chat ID for Force Sub invite")
+			}
+			if err := services.QueueInviteRevocation(tx, db, id, link); err != nil {
+				return nil, err
+			}
+		}
+		if len(links) > 0 {
+			if _, err := db.Collection("force_join_links").DeleteMany(tx, filter); err != nil {
+				return nil, err
+			}
+		}
+		if len(ids) > 0 {
+			list := make([]int64, 0, len(ids))
+			for id := range ids {
+				list = append(list, id)
+			}
+			if _, err := db.Collection("pending_join_requests").DeleteMany(tx, bson.M{"_id": bson.M{"$in": list}}); err != nil {
+				return nil, err
+			}
+		}
+		_, err = db.Collection("settings").DeleteOne(tx, bson.M{"key": "force_join_channel", "channel": channel})
+		return nil, err
+	})
+	return err
 }
 
 func pendingRequestIsRecent(pending bson.M, now time.Time) bool {

@@ -219,21 +219,13 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 			}
 		}
 
-	case strings.HasPrefix(action, "forcejoin_remove_one:"):
-		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
+	case strings.HasPrefix(action, "forcejoin_remove_one:"), strings.HasPrefix(action, "forcejoin_del:"):
 		idx, err := strconv.Atoi(strings.SplitN(action, ":", 2)[1])
-		if err == nil && idx >= 0 && idx < len(channels) {
-			ch := channels[idx]
-			channels = append(channels[:idx], channels[idx+1:]...)
-			if err := PatchSetting(bg, db.DB, "force_join", bson.M{
-				"channels":          channels,
-				"channels_override": true,
-				"enabled":           len(channels) > 0,
-			}, nil); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
+		if err == nil {
+			if err := removeForceJoinChat(bg, b, db.DB, settings, idx); err != nil {
+				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not confirm removal. Reopen Force Sub and check the chat list.", ShowAlert: true})
 				return err
 			}
-			CleanupPendingJoinRequestsForChannel(bg, b, db.DB, ch, nil)
 		}
 		RenderForceJoin(bg, b, q, db.DB, settings)
 
@@ -484,24 +476,6 @@ func HandleSettingsCallback(b *gotgbot.Bot, ctx *ext.Context, settings *config.S
 		}
 		rows = append(rows, []kbButton{{"❮❮ BACK", "settings:forcejoin"}})
 		EditSettingsPage(b, q, "REMOVE FORCE SUB CHANNEL\nSelect the channel or group to remove from required chats.", SettingsKB(rows))
-
-	case strings.HasPrefix(action, "forcejoin_del:"):
-		channels, _ := EffectiveForceJoinChannels(bg, db.DB, settings, nil)
-		idx, err := strconv.Atoi(strings.SplitN(action, ":", 2)[1])
-		if err == nil && idx >= 0 && idx < len(channels) {
-			ch := channels[idx]
-			channels = append(channels[:idx], channels[idx+1:]...)
-			if err := PatchSetting(bg, db.DB, "force_join", bson.M{
-				"channels":          channels,
-				"channels_override": true,
-				"enabled":           len(channels) > 0,
-			}, nil); err != nil {
-				_, _ = q.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: "Could not save settings.", ShowAlert: true})
-				return err
-			}
-			CleanupPendingJoinRequestsForChannel(bg, b, db.DB, ch, nil)
-		}
-		RenderForceJoin(bg, b, q, db.DB, settings)
 
 	case action == "custom_button":
 		RenderCustomButtons(bg, b, q, db.DB)

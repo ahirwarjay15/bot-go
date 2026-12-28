@@ -970,6 +970,12 @@ func RunTaskWorker(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database) er
 				continue
 			}
 
+			if task["kind"] == inviteRevocationKind {
+				if err := runInviteRevocation(ctx, bot, db, task); err != nil {
+					return err
+				}
+				continue
+			}
 			execErr := func() error {
 				userID, _ := database.ToInt64(task["user_id"])
 				if userID == 0 {
