@@ -1064,7 +1064,8 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, payload string, gateMess
 			return
 		}
 		frameIdx := 0
-		updates := 0
+		const maxMessageRounds = 10
+		rounds := 0
 		nextBeat := time.Now().Add(speedDur)
 
 		for {
@@ -1149,17 +1150,22 @@ func startGateAnimation(bot *gotgbot.Bot, userID int64, payload string, gateMess
 						nextBeat = time.Now()
 						continue
 					}
-					if services.IsTelegramBadRequest(editErr) && strings.Contains(strings.ToLower(editErr.Error()), "message is not modified") {
-						break
+					if !services.IsTelegramBadRequest(editErr) || !strings.Contains(strings.ToLower(editErr.Error()), "message is not modified") {
+						return
 					}
-					return
-				}
-
-				updates++
-				if updates >= len(frames)-1 {
-					st.markCycle()
+					// Adjacent identical frames already display the intended content.
 				}
 				break
+			}
+
+			if frameIdx == len(frames)-1 {
+				st.markCycle()
+				if mode == "message" {
+					rounds++
+					if rounds >= maxMessageRounds {
+						return
+					}
+				}
 			}
 
 			nextBeat = nextBeat.Add(speedDur)
@@ -1309,6 +1315,45 @@ func readGate(ctx context.Context, db *mongo.Database) gateSnapshot {
 	return gate
 }
 
+// Start membership requests before waiting for Telegram to send the first frame.
+// JoinStatus fans out one temporary check per chat and batches pending requests.
+func verifyWithAnimation(ctx context.Context, bot *gotgbot.Bot, db *mongo.Database, userID int64, payload string, msg *gotgbot.Message, channels []string, channelConfigs map[string]bson.M, animCfg bson.M, selectedMedia *ForceJoinMedia) ([]string, *gotgbot.Message) {
+	animEnabled, _ := animCfg["enabled"].(bool)
+	animMode, _ := animCfg["mode"].(string)
+	var missing []string
+	var checks sync.WaitGroup
+	if len(channels) > 0 {
+		checks.Go(func() { missing = JoinStatus(ctx, bot, userID, channels, db, channelConfigs) })
+	}
+	var animPost *gotgbot.Message
+	if msg != nil && animEnabled {
+		if animMode == "message" {
+			startGateAnimation(bot, userID, payload, msg, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, false)
+		} else if selectedMedia != nil {
+			frames, _ := animCfg["frames"].([]string)
+			if len(frames) == 0 {
+				frames = DefaultAnimationFrames
+			}
+			first := AnimationFrameText(frames[0])
+			var err error
+			if selectedMedia.Type == "animation" {
+				animPost, err = bot.SendAnimation(userID, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendAnimationOpts{Caption: first, ParseMode: "HTML"})
+			} else if selectedMedia.Type == "photo" {
+				animPost, err = bot.SendPhoto(userID, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendPhotoOpts{Caption: first, ParseMode: "HTML"})
+			}
+			if err == nil && animPost != nil {
+				startGateAnimation(bot, userID, payload, animPost, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, true)
+			}
+		}
+	}
+
+	checks.Wait()
+	if animEnabled {
+		waitForGateAnimationMinimumCycle(userID, payload, animMode)
+	}
+	return missing, animPost
+}
+
 func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payload string, settings *config.Settings, db *database.Database, verifyButton bool, gate gateSnapshot) (blocked, responded bool) {
 	user := msg.From
 	cfg, animCfg, channelConfigs, gateErr := gate.force, gate.animation, gate.channels, gate.err
@@ -1327,31 +1372,9 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 		animMode = "poster"
 	}
 
-	var animPost *gotgbot.Message
-	if animEnabled {
-		if animMode == "message" {
-			startGateAnimation(bot, user.Id, payload, msg, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, false)
-		} else if selectedMedia != nil {
-			frames, _ := animCfg["frames"].([]string)
-			if len(frames) == 0 {
-				frames = DefaultAnimationFrames
-			}
-			first := AnimationFrameText(frames[0])
-			var err error
-			if selectedMedia.Type == "animation" {
-				animPost, err = bot.SendAnimation(user.Id, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendAnimationOpts{Caption: first, ParseMode: "HTML"})
-			} else if selectedMedia.Type == "photo" {
-				animPost, err = bot.SendPhoto(user.Id, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendPhotoOpts{Caption: first, ParseMode: "HTML"})
-			}
-			if err == nil && animPost != nil {
-				startGateAnimation(bot, user.Id, payload, animPost, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, true)
-			}
-		}
-	}
-
-	missing := JoinStatus(ctx, bot, user.Id, channels, db.DB, channelConfigs)
+	missing, animPost := verifyWithAnimation(ctx, bot, db.DB, user.Id, payload, msg, channels, channelConfigs, animCfg, selectedMedia)
 	if len(missing) == 0 {
-		cancelGateAnimation(bot, user.Id, payload, true)
+		safeDeleteMessage(bot, user.Id, cancelGateAnimation(bot, user.Id, payload, false))
 		if animPost != nil {
 			_, _ = bot.DeleteMessage(user.Id, animPost.MessageId, nil)
 		}
@@ -1367,9 +1390,6 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 	me, _ := services.GetBotIdentity(bot)
 	rendered := strings.ReplaceAll(RenderCommonVariables(rawText, user, me), "{remaining_count}", strconv.Itoa(len(missing)))
 
-	if animEnabled {
-		waitForGateAnimationMinimumCycle(user.Id, payload, animMode)
-	}
 	var sepAnimID int64
 	if animEnabled {
 		sepAnimID = cancelGateAnimation(bot, user.Id, payload, animMode != "message")
@@ -1379,7 +1399,7 @@ func checkGate(ctx context.Context, bot *gotgbot.Bot, msg *gotgbot.Message, payl
 		return true, editForceJoinPost(bot, animPost, rendered, markup)
 	}
 	post := sendForceJoinPost(bot, user.Id, cfg, selectedMedia, rendered, markup)
-	if post != nil && sepAnimID > 0 {
+	if sepAnimID > 0 {
 		_, _ = bot.DeleteMessage(user.Id, sepAnimID, nil)
 	}
 	return true, post != nil
@@ -1430,8 +1450,21 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 	user := msg.From
 	bg := context.Background()
 	repo := database.NewFileRepository(db.DB)
-	if ok, err := repo.SaveUser(bg, user); err != nil || !ok {
+	if repo.IsBanned(user.Id) {
 		return nil
+	}
+	// Register concurrently with settings, animation and membership checks.
+	// Keep registration and the ban check mandatory before file access.
+	var registration sync.WaitGroup
+	var active bool
+	registration.Go(func() {
+		ok, err := repo.SaveUser(bg, user)
+		active = err == nil && ok
+	})
+	defer registration.Wait()
+	registered := func() bool {
+		registration.Wait()
+		return active && !repo.IsBanned(user.Id)
 	}
 
 	payload := ""
@@ -1441,11 +1474,11 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 
 	if payload != "" {
 		var record bson.M
-		var gate gateSnapshot
-		owner := services.IsOwner(user.Id, settings)
 		deliveryCtx := bg
-		if len(payload) == 22 && database.IsAlphaNumASCII(payload) {
-			var text string
+		valid := len(payload) == 22 && database.IsAlphaNumASCII(payload)
+		var text string
+		if valid {
+			owner := services.IsOwner(user.Id, settings)
 			if owner {
 				var err error
 				deliveryCtx, text, err = services.PrepareOwnerDelivery(bg, db.DB)
@@ -1454,9 +1487,22 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 					return err
 				}
 			} else {
-				gate = readGate(bg, db.DB)
+				gate := readGate(bg, db.DB)
+				if blocked, responded := checkGate(bg, b, msg, payload, settings, db, true, gate); blocked {
+					if !responded {
+						return nil
+					}
+					cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
+					safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
+					return nil
+				}
 				text, _ = gate.animation["file_animation_text"].(string)
 			}
+		}
+		if !registered() {
+			return nil
+		}
+		if valid {
 			var cleanup func()
 			deliveryCtx, cleanup = services.BeginDeliveryBlink(deliveryCtx, b, msg.Chat.Id, text)
 			defer cleanup()
@@ -1475,17 +1521,6 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 			safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
 			return nil
 		}
-		if !owner {
-			if blocked, responded := checkGate(bg, b, msg, payload, settings, db, true, gate); blocked {
-				if !responded {
-					return nil
-				}
-				cleanupPreviousFileCollection(b, store, msg.Chat.Id, user.Id)
-				safeDeleteMessage(b, msg.Chat.Id, msg.MessageId)
-				return nil
-			}
-		}
-
 		requestKey := fmt.Sprintf("start:%d:%d", msg.Chat.Id, msg.MessageId)
 		claimed, claimErr := services.ClaimDeliveryRequest(bg, db.DB, requestKey, user.Id, payload)
 		if claimErr != nil {
@@ -1522,6 +1557,9 @@ func HandleStartCommand(b *gotgbot.Bot, ctx *ext.Context, settings *config.Setti
 		return nil
 	}
 
+	if !registered() {
+		return nil
+	}
 	if services.IsOwner(user.Id, settings) {
 		_, err := b.SendMessage(user.Id, "Open /settings to manage the bot, or send /file, /batch or /anime to create links.", nil)
 		return err
@@ -1850,7 +1888,9 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		fjLockMu.Unlock()
 	}()
 
-	_, _ = q.Answer(b, nil)
+	var sideTasks sync.WaitGroup
+	defer sideTasks.Wait()
+	sideTasks.Go(func() { _, _ = q.Answer(b, nil) })
 	if services.IsBanned(q.From.Id) {
 		return nil
 	}
@@ -1872,12 +1912,14 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	selectedMedia := SelectForceJoinMedia(forceCfg)
 	forceSubEnabled := len(channels) > 0
 	if curEn, exists := forceCfg["enabled"].(bool); !exists || curEn != forceSubEnabled {
-		_, _ = db.DB.Collection("settings").UpdateOne(
-			bg,
-			bson.M{"key": "force_join"},
-			bson.M{"$set": bson.M{"enabled": forceSubEnabled}},
-			options.UpdateOne().SetUpsert(true),
-		)
+		sideTasks.Go(func() {
+			_, _ = db.DB.Collection("settings").UpdateOne(
+				bg,
+				bson.M{"key": "force_join"},
+				bson.M{"$set": bson.M{"enabled": forceSubEnabled}},
+				options.UpdateOne().SetUpsert(true),
+			)
+		})
 	}
 
 	animEnabled, _ := animCfg["enabled"].(bool)
@@ -1885,32 +1927,10 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 	if animMode == "" {
 		animMode = "poster"
 	}
-	var animPost *gotgbot.Message
-	if oldPost != nil && animEnabled {
-		if animMode == "message" {
-			startGateAnimation(b, userID, payload, oldPost, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, false)
-		} else if selectedMedia != nil {
-			frames, _ := animCfg["frames"].([]string)
-			if len(frames) == 0 {
-				frames = DefaultAnimationFrames
-			}
-			first := AnimationFrameText(frames[0])
-			var err error
-			if selectedMedia.Type == "animation" {
-				animPost, err = b.SendAnimation(userID, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendAnimationOpts{Caption: first, ParseMode: "HTML"})
-			} else if selectedMedia.Type == "photo" {
-				animPost, err = b.SendPhoto(userID, gotgbot.InputFileByID(selectedMedia.FileID), &gotgbot.SendPhotoOpts{Caption: first, ParseMode: "HTML"})
-			}
-			if err == nil && animPost != nil {
-				startGateAnimation(b, userID, payload, animPost, "", &gotgbot.InlineKeyboardMarkup{}, animCfg, true)
-			}
-		}
+	if services.IsOwner(userID, settings) {
+		channels = nil
 	}
-
-	var missing []string
-	if !services.IsOwner(userID, settings) {
-		missing = JoinStatus(bg, b, userID, channels, db.DB, channelConfigs)
-	}
+	missing, animPost := verifyWithAnimation(bg, b, db.DB, userID, payload, oldPost, channels, channelConfigs, animCfg, selectedMedia)
 
 	if len(missing) > 0 {
 		markup := buildForceJoinMarkup(bg, db.DB, missing, channelConfigs, forceCfg, payload, true, "♻️ 𝐕ᴇʀɪғʏ 𝐀ɢᴀɪɴ")
@@ -1922,9 +1942,6 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		rawText := EnsureDefaultQuoteFormat(rawMsg, "force_join")
 		rendered := strings.ReplaceAll(RenderCommonVariables(services.NormalizeTelegramText(rawText), &q.From, me), "{remaining_count}", strconv.Itoa(len(missing)))
 
-		if animEnabled {
-			waitForGateAnimationMinimumCycle(userID, payload, animMode)
-		}
 		sepAnimID := cancelGateAnimation(b, userID, payload, animMode != "message")
 
 		if animEnabled && animMode == "poster" && animPost != nil {
@@ -1967,10 +1984,7 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 
-	if animEnabled {
-		waitForGateAnimationMinimumCycle(userID, payload, animMode)
-	}
-	sepAnimID := cancelGateAnimation(b, userID, payload, false)
+	safeDeleteMessage(b, userID, cancelGateAnimation(b, userID, payload, false))
 	if animPost != nil && (oldPost == nil || animPost.MessageId != oldPost.MessageId) {
 		_, _ = b.DeleteMessage(userID, animPost.MessageId, nil)
 	}
@@ -2011,9 +2025,6 @@ func HandleForceJoinCheck(b *gotgbot.Bot, ctx *ext.Context, settings *config.Set
 		return nil
 	}
 
-	if sepAnimID > 0 {
-		safeDeleteMessage(b, userID, sepAnimID)
-	}
 	sent, failed, err := DeliverPayload(deliveryCtx, b, db, settings, userID, payload, record, requestKey)
 	if finishErr := services.FinishDeliveryRequest(bg, db.DB, requestKey, sent, failed, err); finishErr != nil {
 		slog.Error("Delivery checkpoint failed", "err", finishErr)
